@@ -20,7 +20,7 @@
 https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 
 <p align="center">
-  <a href="https://github.com/a895047059/Relay/raw/refs/heads/main/Docs/Media/Relay.mp4">下载演示视频 · 24 s · 1080p</a> · <a href="../Media/Relay.webp">静音预览</a>
+  <a href="https://github.com/a895047059/Relay/raw/refs/heads/main/Docs/Media/Relay.mp4">下载演示视频 · 24 s · 1080p</a> · <a href="../Media/Relay.webp">静音预览</a> · <a href="../Tour/zh-CN.md">图文演示</a>
 </p>
 
 ## 安装 Relay

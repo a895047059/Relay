@@ -20,7 +20,7 @@
 https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 
 <p align="center">
-  <a href="https://github.com/a895047059/Relay/raw/refs/heads/main/Docs/Media/Relay.mp4">Download demo · 24 s · 1080p</a> · <a href="Docs/Media/Relay.webp">Silent preview</a>
+  <a href="https://github.com/a895047059/Relay/raw/refs/heads/main/Docs/Media/Relay.mp4">Download demo · 24 s · 1080p</a> · <a href="Docs/Media/Relay.webp">Silent preview</a> · <a href="Docs/Tour/">Screenshot tour</a>
 </p>
 
 ## Install Relay
