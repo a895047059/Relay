@@ -1,0 +1,181 @@
+import Foundation
+import Darwin
+
+/// Streams a bounded manifest and ordinary files to a private directory on the
+/// destination filesystem. A complete tree is published with a no-replace rename.
+final class DirectoryUpload: @unchecked Sendable {
+    struct Item:Encodable {
+        let path:String
+        let size:Int64
+        let source:URL
+        enum CodingKeys:String,CodingKey {case path,size}
+    }
+    struct Batch {
+        var items=[Item]()
+        var total:Int64=0
+        mutating func append(_ url:URL,as path:String,check:()->Bool) throws {
+            guard check() else {throw CancellationError()}
+            guard items.count<50000,path.utf8.count<8192 else {throw RemoteFailure("项目过多或路径过长，请分批上传。")}
+            var s=stat()
+            guard lstat(url.path,&s)==0 else {throw RemoteFailure("无法读取「"+url.lastPathComponent+"」。")}
+            switch s.st_mode & S_IFMT {
+            case S_IFDIR:
+                items.append(Item(path:path,size:-1,source:url))
+                for child in try FileManager.default.contentsOfDirectory(at:url,includingPropertiesForKeys:nil) {
+                    try append(child,as:path+"/"+child.lastPathComponent,check:check)
+                }
+            case S_IFREG:
+                guard s.st_size>=0,Int64.max-total>=s.st_size else {throw RemoteFailure("文件过大。")}
+                total+=s.st_size
+                items.append(Item(path:path,size:s.st_size,source:url))
+            default:throw RemoteFailure("目录中含链接或特殊文件，请改选普通文件。")
+            }
+        }
+        static func build(_ urls:[URL],check:()->Bool) throws -> Batch {
+            var batch=Batch()
+            let home=NSHomeDirectory()
+            let blocked:Set<String>=["/","/Users","/System","/Library","/Applications",home,home+"/.ssh",home+"/.gnupg"]
+            guard (1...100).contains(urls.count) else {throw RemoteFailure("每次请选择 1 至 100 项。")}
+            var names=Set<String>()
+            for url in urls {
+                guard url.isFileURL,!blocked.contains(url.resolvingSymlinksInPath().standardizedFileURL.path),
+                      names.insert(url.lastPathComponent).inserted else {throw RemoteFailure("请分开上传同名项目，并避开系统目录和个人主目录。")}
+                try batch.append(url,as:url.lastPathComponent,check:check)
+            }
+            return batch
+        }
+    }
+
+    private let lock=NSLock(), process=Process()
+    private var cancelled=false
+    private var last=ProcessInfo.processInfo.systemUptime
+    func cancel() {
+        lock.withLock {
+            cancelled=true
+            if process.isRunning {process.terminate()}
+        }
+    }
+    private func active()->Bool {lock.withLock{!cancelled}}
+    func upload(_ files:[URL],to folder:String,host:Host,progress:@escaping @Sendable (Int64,Int64)->Void) async throws -> [String] {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { reply in
+                DispatchQueue.global(qos:.utility).async {
+                    reply.resume(with:Result {try self.send(files,folder,host,progress)})
+                }
+            }
+        } onCancel:{self.cancel()}
+    }
+
+    private func send(_ files:[URL],_ folder:String,_ host:Host,_ progress:(Int64,Int64)->Void) throws -> [String] {
+        guard folder.hasPrefix("/"),folder.utf8.count<8192 else {throw RemoteFailure("请先打开远端目录。")}
+        let batch=try Batch.build(files,check:active)
+        let input=Pipe(),output=Pipe(),writer=input.fileHandleForWriting
+        let failure=RemoteFailure("上传中断，请检查目标目录、可用空间和写入权限。")
+        process.executableURL=URL(fileURLWithPath:"/usr/bin/ssh")
+        let command=SSH.environment+"exec python3 -I -c "+SSH.quote(Self.receiver)+" "+Data(folder.utf8).base64EncodedString()
+        process.arguments=host.batchOptions+SSH.options+host.arguments+[command]
+        var env=ProcessInfo.processInfo.environment
+        LoginStore.configure(host,environment:&env,interactive:false)
+        process.environment=env
+        process.standardInput=input;process.standardOutput=output;process.standardError=FileHandle.nullDevice
+        _=fcntl(writer.fileDescriptor,F_SETNOSIGPIPE,1)
+        try lock.withLock {
+            if cancelled {throw CancellationError()}
+            last=ProcessInfo.processInfo.systemUptime
+            try process.run()
+        }
+        let timer=DispatchSource.makeTimerSource(queue:.global(qos:.utility))
+        timer.schedule(deadline:.now()+45,repeating:10)
+        timer.setEventHandler { [weak self] in
+            guard let self else {return}
+            if self.lock.withLock({ProcessInfo.processInfo.systemUptime-self.last>45}) {self.cancel()}
+        }
+        timer.resume()
+        defer {
+            timer.cancel();try? writer.close()
+            if process.isRunning {process.terminate()}
+        }
+        var sent:Int64=0, next=0.0
+        func write(_ data:Data)throws {
+            guard active() else {throw CancellationError()}
+            try writer.write(contentsOf:data)
+            let now=ProcessInfo.processInfo.systemUptime
+            lock.withLock {last=now}
+            if now>=next {next=now+0.12;progress(sent,batch.total)}
+        }
+        for item in batch.items {
+            try write(JSONEncoder().encode(item)+Data([10]))
+            if item.size<0 {continue}
+            let fd=open(item.source.path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK)
+            guard fd>=0 else {throw failure}
+            let file=FileHandle(fileDescriptor:fd,closeOnDealloc:true)
+            defer {try? file.close()}
+            var s=stat()
+            guard fstat(fd,&s)==0,s.st_mode & S_IFMT == S_IFREG,s.st_size==item.size else {throw failure}
+            var remaining=item.size
+            while remaining>0 {
+                guard let bytes=try file.read(upToCount:Int(min(remaining,262144))),!bytes.isEmpty else {throw failure}
+                try write(bytes)
+                remaining-=Int64(bytes.count);sent+=Int64(bytes.count)
+            }
+            var after=stat()
+            guard fstat(fd,&after)==0,after.st_size==s.st_size,after.st_mtimespec.tv_sec==s.st_mtimespec.tv_sec,
+                  after.st_mtimespec.tv_nsec==s.st_mtimespec.tv_nsec else {throw RemoteFailure("文件在传输中有变化，请重新上传。")}
+        }
+        try write(Data("null\n".utf8))
+        try writer.close()
+        var response=Data()
+        while let data=try output.fileHandleForReading.read(upToCount:65536),!data.isEmpty {
+            response.append(data)
+            guard response.count<524288 else {throw failure}
+        }
+        process.waitUntilExit()
+        guard process.terminationStatus==0,let names=try? JSONDecoder().decode([String].self,from:response),names.count==files.count else {throw failure}
+        return names
+    }
+
+    static let receiver = #"""
+import os,sys,base64,tempfile,json,ctypes,errno
+dest=os.fsdecode(base64.b64decode(sys.argv[1]))
+os.chdir(dest)
+os.umask(0o077)
+stream=sys.stdin.buffer
+lib=ctypes.CDLL(None,use_errno=True)
+def exclusive(src,name):
+    if sys.platform=='darwin':
+        rc=lib.renamex_np(os.fsencode(src),os.fsencode(name),4)
+    else:
+        rc=lib.renameat2(-100,os.fsencode(src),-100,os.fsencode(name),1)
+    if rc==0:return True
+    if ctypes.get_errno()==errno.EEXIST:return False
+    raise OSError(ctypes.get_errno(),'rename')
+with tempfile.TemporaryDirectory(prefix='.relay-',dir='.') as stage:
+    top=[]
+    while True:
+        row=json.loads(stream.readline(65536))
+        if row is None: break
+        path,size=row['path'],row['size']
+        if any(c in ('','.','..') for c in path.split('/')): raise ValueError()
+        if '/' not in path:top.append(path)
+        target=os.path.join(stage,path)
+        if size==-1:
+            os.mkdir(target)
+            continue
+        with open(target,'xb') as f:
+            while size:
+                block=stream.read(min(262144,size))
+                if not block:raise EOFError()
+                f.write(block)
+                size-=len(block)
+    result=[]
+    for name in top:
+        base,ext=os.path.splitext(name)
+        for index in range(1,10001):
+            candidate=name if index==1 else base+' ('+str(index)+')'+ext
+            if exclusive(os.path.join(stage,name),candidate):
+                result.append(candidate)
+                break
+        else:raise FileExistsError()
+    print(json.dumps(result))
+"""#
+}

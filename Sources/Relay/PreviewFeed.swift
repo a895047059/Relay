@@ -1,0 +1,223 @@
+import Foundation
+import Observation
+
+struct ScreenPreview:Equatable {
+    var lines:[String]
+    var sessionTitle:String?
+    var hasMetadata=false
+    static func decode(_ raw:String,tmux:Bool)->ScreenPreview {
+        // The metadata trailer shares the capture's base64 envelope, outside terminal content.
+        guard tmux,raw.hasSuffix("\n"),let start=raw.dropLast().lastIndex(of:"\n") else {return ScreenPreview(raw)}
+        let fields=raw[raw.index(after:start)...].dropLast().split(separator:"\t",maxSplits:2,omittingEmptySubsequences:false)
+        guard fields.count==3,fields[0]=="RELAY_INFO" else {return ScreenPreview(raw)}
+        var preview=ScreenPreview(String(raw[..<start]))
+        preview.hasMetadata=true
+        preview.sessionTitle=RemoteSession.taskName(String(fields[2]),program:String(fields[1]))
+        return preview
+    }
+    var status:String?
+    var percent:Int?
+    var time:String?
+    private static let ansi = try! NSRegularExpression(pattern:"\u{1B}(?:\\[[0-?]*[ -/]*[@-~]|\\][^\u{07}\u{1B}]*(?:\u{07}|\u{1B}\\\\))")
+    private static let progress = try! NSRegularExpression(pattern:#"(?<![.\d-])(100|[1-9]?\d)%(?!\w)"#)
+    private static let elapsed = try! NSRegularExpression(pattern:#"\b(?:\d+h\s*)?(?:\d+m\s*)?\d+s\b"#)
+    static func match(_ re:NSRegularExpression,_ text:String)->String? {
+        guard let m=re.firstMatch(in:text,range:NSRange(text.startIndex...,in:text)),let r=Range(m.range,in:text) else {return nil}
+        return String(text[r])
+    }
+    init(_ raw:String) {
+        let plain=Self.ansi.stringByReplacingMatches(in:raw,range:NSRange(raw.startIndex...,in:raw),withTemplate:"")
+        let all=plain.split(whereSeparator:\.isNewline).map { String($0.prefix(520)).trimmingCharacters(in:.whitespacesAndNewlines) }.filter{!$0.isEmpty}
+        let tail=all.suffix(15)
+        let lower=tail.joined(separator:" ").lowercased()
+        let work=tail.last(where:SessionActivity.runningLine)
+        if lower.contains("to answer") || lower.contains("enter submit") || lower.contains("waiting for approval") {
+            status="待回复"
+        } else if let work {
+            status=work.lowercased().contains("waiting for") ? "等待中":"运行中"
+            time=Self.match(Self.elapsed,work)
+        }
+        for line in all.suffix(6).reversed() {
+            let l=line.lowercased()
+            if l.contains("context") || l.contains("% left") {continue}
+            guard ["progress","download","upload","进度","下载","上传","完成","█","[==","[##","%|"].contains(where:l.contains)
+                    || l.first?.isNumber==true && l.hasSuffix("%") else {continue}
+            if let token=Self.match(Self.progress,l) { percent=Int(token.dropLast());break }
+        }
+        let useful=all.filter{ line in
+            !line.hasPrefix("› Ask Codex") && !line.contains("for shortcuts") &&
+            !line.hasPrefix("shift+← to answer") && !line.hasPrefix("GPT-") &&
+            !line.allSatisfy({ "─━–_═- ".contains($0) })
+        }
+        lines=Array(useful.suffix(8))
+    }
+}
+
+struct FeedKey:Hashable {
+    let host:Host
+    let items:[RemoteSession]
+    let revision:Int
+
+    // Only changes to the capture targets require a fresh SSH process.
+    init(host:Host,items:[RemoteSession],revision:Int) {
+        self.host=host
+        self.items=items.map { RemoteSession(kind:$0.kind,name:$0.name,instance:$0.instance) }
+        self.revision=revision
+    }
+}
+
+struct PreviewDecoder {
+    private var previous=[String:(Data,ScreenPreview)]()
+    mutating func decode(_ data:Data,for id:String)->ScreenPreview {
+        if let (bytes,preview)=previous[id],bytes==data {return preview}
+        let result=ScreenPreview.decode(String(decoding:data,as:UTF8.self),tmux:id.hasPrefix("tmux:"))
+        previous[id]=(data,result)
+        return result
+    }
+}
+
+// Only one outstanding frame per server. The remote process blocks on stdin between frames.
+final class PreviewConnection: @unchecked Sendable {
+    private let task=Process()
+    private let input=Pipe()
+    private let output=Pipe()
+    private let lock=NSLock()
+    private var stopped=false
+    private let keys:[String]
+    private let reader=DispatchQueue(label:"Relay.preview.read",qos:.utility)
+    private var decoder=PreviewDecoder() // Accessed only on reader, bounded by one page.
+    init(_ key:FeedKey) {
+        keys=key.items.map(\.id)
+        task.executableURL=URL(fileURLWithPath:"/usr/bin/ssh")
+        task.arguments=key.host.batchOptions+SSH.options+key.host.arguments+[Self.script(key.items)]
+        var env=ProcessInfo.processInfo.environment
+        LoginStore.configure(key.host,environment:&env,interactive:false)
+        task.environment=env
+        task.standardInput=input
+        task.standardOutput=output
+        task.standardError=FileHandle.nullDevice
+    }
+    static func script(_ entries:[RemoteSession]) -> String {
+        var rows=[String]()
+        for (i,entry) in entries.enumerated() where RemoteSession.validName(entry.name) && entry.kind != .plain {
+            let target=SSH.quote("="+entry.name+":")
+            let source=entry.kind == .tmux
+              ? "tmux capture-pane -p -t \(target) \\; display-message -p -t \(target) "+SSH.quote("RELAY_INFO\t#{pane_current_command}\t"+SSH.paneTitle)
+              : "zmx history --screen "+SSH.quote(entry.name)
+            rows.append("printf 'RELAY_\(i):'; \(source) 2>/dev/null | tail -c 24576 | base64 | tr -d '\\r\\n'; printf '\\n'")
+        }
+        return SSH.environment+"while IFS= read -r tick; do\n"+rows.joined(separator:"\n")+"\nprintf 'RELAY_END\\n' || exit; done"
+    }
+    func start() throws {
+        lock.lock();defer{lock.unlock()}
+        guard !stopped else {throw CancellationError()}
+        try task.run()
+    }
+    func stop() {
+        lock.lock();defer{lock.unlock()}
+        guard !stopped else {return}
+        stopped=true
+        if task.isRunning {task.terminate()}
+        try? input.fileHandleForWriting.close()
+    }
+    func frame() async throws -> [String:ScreenPreview] {
+        try await withCheckedThrowingContinuation { continuation in
+            reader.async { [self] in
+                let timeout=DispatchWorkItem { [weak self] in self?.stop() }
+                DispatchQueue.global().asyncAfter(deadline:.now()+18,execute:timeout)
+                defer{timeout.cancel()}
+                do {
+                    try input.fileHandleForWriting.write(contentsOf:Data("read\n".utf8))
+                    var bytes=Data()
+                    let marker=Data("RELAY_END\n".utf8)
+                    while true {
+                        let block=output.fileHandleForReading.availableData
+                        guard !block.isEmpty, bytes.count<4_200_000 else { throw RemoteFailure("预览连接已结束") }
+                        bytes.append(block)
+                        if bytes.suffix(marker.count).elementsEqual(marker) { break }
+                    }
+                    var dict=[String:ScreenPreview]()
+                    for row in String(decoding:bytes,as:UTF8.self).split(separator:"\n") where row.hasPrefix("RELAY_") {
+                        let halves=row.dropFirst(6).split(separator:":",maxSplits:1,omittingEmptySubsequences:false)
+                        guard halves.count==2,let i=Int(halves[0]),keys.indices.contains(i),
+                              let data=Data(base64Encoded:String(halves[1])) else {continue}
+                        dict[keys[i]]=decoder.decode(data,for:keys[i])
+                    }
+                    continuation.resume(returning:dict)
+                } catch {continuation.resume(throwing:error)}
+            }
+        }
+    }
+}
+
+@MainActor @Observable final class PreviewSlot {
+    let instance:String
+    private(set) var value:ScreenPreview?
+    @ObservationIgnored private var skippedBlank=false
+    init(instance:String) { self.instance=instance }
+
+    func accept(_ incoming:ScreenPreview?) {
+        // A terminal may be captured between clearing the screen and repainting it.
+        let next=incoming ?? ScreenPreview("")
+        if next.lines.isEmpty,next.status==nil,next.percent==nil,
+           let value,!value.lines.isEmpty,!skippedBlank {
+            skippedBlank=true
+            return
+        }
+        skippedBlank=false
+        if value != next {value=next}
+    }
+}
+
+@MainActor @Observable final class PreviewFeed {
+    private var host:Host?
+    private var slots=[String:PreviewSlot]()
+    private(set) var offline=false
+    private(set) var updated:Date?
+    @ObservationIgnored private var generation=UUID()
+
+    func slot(_ entry:RemoteSession,on host:Host)->PreviewSlot? {
+        guard self.host==host,let slot=slots[entry.id],slot.instance==entry.instance else {return nil}
+        return slot
+    }
+
+    func prepare(_ key:FeedKey) {
+        var next=[String:PreviewSlot]()
+        for entry in key.items {
+            next[entry.id]=slot(entry,on:key.host) ?? PreviewSlot(instance:entry.instance)
+        }
+        if host != key.host || next.count != slots.count || next.contains(where:{slots[$0.key] !== $0.value}) {
+            host=key.host
+            slots=next
+            if updated != nil {updated=nil}
+        }
+        if offline {offline=false}
+    }
+
+    func receive(_ data:[String:ScreenPreview],at date:Date) {
+        for (id,slot) in slots {slot.accept(data[id])}
+        updated=date
+    }
+
+    func run(_ key:FeedKey) async {
+        guard !Task.isCancelled else {return}
+        let current=UUID();generation=current
+        prepare(key)
+        guard !key.items.isEmpty else {return}
+        let connection=PreviewConnection(key)
+        defer {connection.stop()}
+        do {
+            try await withTaskCancellationHandler(operation:{
+                try await Task.detached(priority:.utility){try connection.start()}.value
+                while !Task.isCancelled {
+                    let data=try await connection.frame()
+                    guard !Task.isCancelled,generation==current else {return}
+                    receive(data,at:Date())
+                    try await Task.sleep(for:.milliseconds(1600))
+                }
+            },onCancel:{connection.stop()})
+        } catch {
+            if !Task.isCancelled && generation==current {offline=true}
+        }
+    }
+}

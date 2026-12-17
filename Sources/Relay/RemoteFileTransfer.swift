@@ -1,0 +1,264 @@
+import Foundation
+import ImageIO
+import Darwin
+
+struct RemoteEntry: Decodable, Identifiable {
+    let name, kind: String
+    let size, modified: Int64
+    var id: String {name}
+    var folder: Bool {kind=="folder"}
+    var supported: Bool {folder || kind=="file"}
+}
+
+struct RemoteListing: Decodable {
+    let path, after: String
+    let fallback: Bool
+    let entries: [RemoteEntry]
+}
+
+enum FileResult {
+    case file(String), listing(RemoteListing), preview(RemotePreview), saved(URL), moved(URL,String)
+}
+
+private struct FileHeader: Decodable {
+    var size:Int64?
+    var zip:Bool?
+    var error:String?
+    var path:String?
+    var file:String?
+    var version:String?
+    var reuse:String?
+}
+
+final class RemoteFileTransfer: @unchecked Sendable {
+    private let promised:URL?
+    init(promised:URL?=nil) {self.promised=promised}
+    private let process=Process(), lock=NSLock()
+    private var cancelled=false
+    private var lastRead=ProcessInfo.processInfo.systemUptime
+    private var committed=false
+
+    func cancel() {
+        lock.withLock {
+            guard !committed else {return}
+            cancelled=true
+            if process.isRunning {process.terminate()}
+        }
+    }
+    private func timer() -> DispatchSourceTimer {
+        let task=DispatchSource.makeTimerSource(queue:.global(qos:.utility))
+        task.schedule(deadline:.now()+30,repeating:10)
+        task.setEventHandler { [weak self] in
+            guard let self else {return}
+            self.lock.withLock {
+                if self.process.isRunning, ProcessInfo.processInfo.systemUptime-self.lastRead>45 {
+                    self.process.terminate()
+                }
+            }
+        }
+        task.resume()
+        return task
+    }
+
+    static func safeName(_ name:String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains(":") &&
+        !name.unicodeScalars.contains {CharacterSet.controlCharacters.contains($0) || (0x202a...0x202e).contains($0.value)}
+    }
+    static func finish(_ file:URL, in directory:URL, name:String) throws -> URL {
+        guard safeName(name) else {throw RemoteFailure("文件名无法在本机保存。")}
+        let ext=(name as NSString).pathExtension
+        let base=(name as NSString).deletingPathExtension
+        for i in 1...10000 {
+            let n=i==1 ? name : base+" (\(i))"+(ext.isEmpty ? "":"."+ext)
+            let url=directory.appendingPathComponent(n,isDirectory:false)
+            if renamex_np(file.path,url.path,UInt32(RENAME_EXCL))==0 {return url}
+            if errno != EEXIST {break}
+        }
+        throw RemoteFailure("保存失败，请检查文件名和下载目录权限。")
+    }
+
+    private func createOutput(_ destination:URL?) throws -> (URL,FileHandle) {
+        let dir=try destination ?? FileManager.default.url(for:.downloadsDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
+        let temp=dir.appendingPathComponent(".relay-"+UUID().uuidString+".part",isDirectory:false)
+        let fd=open(temp.path,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0o600)
+        guard fd>=0 else {throw RemoteFailure("无法写入本机下载目录。")}
+        return (temp,FileHandle(fileDescriptor:fd,closeOnDealloc:true))
+    }
+    private func commit(_ output:FileHandle,_ scratch:URL,name:String) throws -> FileResult {
+        let stamp="0081;"+String(Int(Date().timeIntervalSince1970),radix:16)+";Relay;"+UUID().uuidString
+        guard stamp.withCString({fsetxattr(output.fileDescriptor,"com.apple.quarantine",$0,stamp.utf8.count,0,0)})==0
+            else {throw RemoteFailure("无法为下载文件设置系统安全标记。")}
+        try output.close()
+        return try lock.withLock {
+            guard !cancelled else {throw CancellationError()}
+            let result:URL
+            if let promised {
+                guard promised.isFileURL,Self.safeName(promised.lastPathComponent),
+                      promised.deletingLastPathComponent().path==scratch.deletingLastPathComponent().path,
+                      renamex_np(scratch.path,promised.path,UInt32(RENAME_EXCL))==0 else {
+                    throw RemoteFailure("无法保存到拖放位置，请确认目标可写且没有同名文件。")
+                }
+                result=promised
+            } else {result=try Self.finish(scratch,in:scratch.deletingLastPathComponent(),name:name)}
+            committed=true
+            return .saved(result)
+        }
+    }
+    private func savePreview(_ ref:PreviewReference,lease:PreviewLease,query:FileQuery,destination:URL?) throws -> FileResult {
+        guard let dest=destination,ref.temporary,ref.url==lease.url,ref.valid(),dest.standardizedFileURL.path != PreviewCache.directory.path else {
+            throw RemoteFailure("预览文件已变化，请重新打开。")
+        }
+        let name=(query.path as NSString).lastPathComponent
+        guard Self.safeName(name) else {throw RemoteFailure("无法在本机保存此文件名。")}
+        var src=stat(),dst=stat()
+        guard fstat(lease.handle.fileDescriptor,&src)==0,stat(dest.path,&dst)==0 else {
+            throw RemoteFailure("无法访问下载目录，请更改保存位置。")
+        }
+        if src.st_dev==dst.st_dev {
+            return try lock.withLock {
+                guard !cancelled else {throw CancellationError()}
+                let result:URL
+                if let promised {
+                    guard promised.isFileURL,Self.safeName(promised.lastPathComponent),
+                          promised.deletingLastPathComponent().path==dest.path,
+                          renamex_np(lease.url.path,promised.path,UInt32(RENAME_EXCL))==0 else {
+                        throw RemoteFailure("无法保存到拖放位置，请检查同名文件和目录权限。")
+                    }
+                    result=promised
+                } else {result=try Self.finish(lease.url,in:dest,name:name)}
+                committed=true
+                return .moved(result,ref.version)
+            }
+        }
+        let (scratch,output)=try createOutput(dest)
+        defer {try? output.close();try? FileManager.default.removeItem(at:scratch)}
+        try lease.handle.seek(toOffset:0)
+        var count:Int64=0
+        while let chunk=try lease.handle.read(upToCount:262144),!chunk.isEmpty {
+            if lock.withLock({cancelled}) {throw CancellationError()}
+            try output.write(contentsOf:chunk);count+=Int64(chunk.count)
+        }
+        guard count==ref.size,ref.valid() else {throw RemoteFailure("文件已变化，请重新预览。")}
+        let result=try commit(output,scratch,name:name)
+        try? FileManager.default.removeItem(at:lease.url)
+        if case let .saved(url)=result {return .moved(url,ref.version)}
+        return result
+    }
+
+    func run(_ query:FileQuery, host:Host, destination:URL?=nil,original:(PreviewReference,PreviewLease)?=nil,known:PreviewReference?=nil,
+             progress:@escaping @Sendable (Int64,Int64?)->Void) async throws -> FileResult {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos:.utility).async {
+                    continuation.resume(with:Result {
+                        if let original {return try self.savePreview(original.0,lease:original.1,query:query,destination:destination)}
+                        var request=query
+                        let pin=known?.acquire()
+                        if let known,pin != nil || (!known.temporary && known.valid()) {request.known=known.version}
+                        return try self.read(request,host:host,destination:destination,known:known,pin:pin,progress:progress)
+                    })
+                }
+            }
+        } onCancel: {self.cancel()}
+    }
+
+    private func read(_ query:FileQuery,host:Host,destination:URL?,known:PreviewReference?,pin:PreviewLease?,progress:(Int64,Int64?)->Void) throws -> FileResult {
+        let fm=FileManager.default, pipe=Pipe()
+        let failed=RemoteFailure("读取中断，请检查 SSH 连接、远端 Python 3 和文件权限。")
+        process.executableURL=URL(fileURLWithPath:"/usr/bin/ssh")
+        process.arguments=host.batchOptions + SSH.options + host.arguments + [try query.command()]
+        var env=ProcessInfo.processInfo.environment
+        LoginStore.configure(host,environment:&env,interactive:false)
+        process.environment=env
+        process.standardInput=FileHandle.nullDevice
+        process.standardOutput=pipe
+        process.standardError=FileHandle.nullDevice
+        try lock.withLock {
+            guard !cancelled else {throw CancellationError()}
+            try process.run()
+        }
+        let watchdog=timer(), input=pipe.fileHandleForReading
+        var scratch:URL?, output:FileHandle?
+        defer {
+            watchdog.cancel()
+            try? input.close()
+            if process.isRunning {process.terminate()}
+            try? output?.close()
+            if let scratch {try? fm.removeItem(at:scratch)}
+        }
+        var lease:PreviewLease?
+        var ready=false
+        defer {if !ready,let lease {try? fm.removeItem(at:lease.url)}}
+        var head=Data(), header:FileHeader?, listing:RemoteListing?
+        var total:Int64=0, nextUpdate=0.0
+        while let chunk=try input.read(upToCount:262144),!chunk.isEmpty {
+            let now=ProcessInfo.processInfo.systemUptime
+            try lock.withLock {
+                guard !cancelled else {throw CancellationError()}
+                lastRead=now
+            }
+            var part=chunk[...]
+            if header==nil {
+                let split=part.firstIndex(of:10)
+                head.append(part[..<(split ?? part.endIndex)])
+                guard head.count<=1048576 else {throw failed}
+                guard let split else {continue}
+                part=part[(split+1)...]
+                guard let h=try? JSONDecoder().decode(FileHeader.self,from:head) else {throw failed}
+                if let error=h.error {
+                    throw RemoteFailure(["missing":"找不到这个文件或目录。","denied":"无权读取此项目。",
+                        "large":"文件超过 32 MB，请下载后查看。","cwd":"未获取当前目录，请输入完整路径。",
+                        "unsupported":"请选择普通文件或文件夹，暂不跟随符号链接。"][error] ?? failed.message)
+                }
+                header=h
+                if let token=h.reuse {
+                    guard ["preview","download"].contains(query.action),!token.isEmpty,token==query.known else {throw failed}
+                } else if h.file != nil {
+                    guard ["preview","inspect"].contains(query.action) else {throw failed}
+                } else if h.path != nil {
+                    guard let page=try? JSONDecoder().decode(RemoteListing.self,from:head),
+                          page.path.hasPrefix("/"),page.entries.count<=200 else {throw failed}
+                    listing=page
+                } else {
+                    guard ["download","preview","open"].contains(query.action), (h.size ?? -1)>=0 || (h.zip==true && query.action=="download") else {throw failed}
+                    if query.action=="preview" {
+                        guard let size=h.size,size<=33554432,h.version != nil else {throw failed}
+                        lease=try PreviewCache.create(path:query.path)
+                    } else {
+                        (scratch,output)=try createOutput(destination)
+                    }
+                }
+            }
+            guard !part.isEmpty else {continue}
+            total+=Int64(part.count)
+            guard listing==nil,header?.file==nil,total <= (header?.size ?? Int64.max) else {throw failed}
+            if let output {try output.write(contentsOf:part)}
+            else if let lease,total<=33554432 {try lease.handle.write(contentsOf:part)}
+            else {throw failed}
+            if now>=nextUpdate {progress(total,header?.size);nextUpdate=now+0.12}
+        }
+        process.waitUntilExit()
+        guard process.terminationStatus==0, let header,header.size==nil || header.size==total else {throw failed}
+        if let path=header.file,path.hasPrefix("/") {return .file(path)}
+        if let listing {return .listing(listing)}
+        if let scratch,let output {
+            let name=(query.path as NSString).lastPathComponent+(header.zip==true ? ".zip":"")
+            return try commit(output,scratch,name:name)
+        }
+        if header.reuse != nil,let known,known.valid() {
+            if query.action=="download",let pin {
+                return try savePreview(known,lease:pin,query:query,destination:destination)
+            }
+            return .preview(try RemotePreview.read(known,path:query.path,lease:pin))
+        }
+        guard let lease,let token=header.version else {throw failed}
+        let stamp="0081;"+String(Int(Date().timeIntervalSince1970),radix:16)+";Relay;"+UUID().uuidString
+        guard stamp.withCString({fsetxattr(lease.handle.fileDescriptor,"com.apple.quarantine",$0,stamp.utf8.count,0,0)})==0 else {throw failed}
+        let ref=try PreviewReference(lease.url,temporary:true,version:token)
+        guard ref.size==total,!lock.withLock({cancelled}) else {throw failed}
+        let preview=try RemotePreview.read(ref,path:query.path,lease:lease)
+        ready=true
+        PreviewCache.trim()
+        return .preview(preview)
+    }
+}

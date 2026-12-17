@@ -1,0 +1,268 @@
+import SwiftUI
+
+enum Sheet: String,Identifiable {
+    case add, create, prefs, edit, shortcuts
+    var id:String {rawValue}
+}
+@MainActor final class Workspace: ObservableObject {
+    @Published var hosts:[Host]=[]
+    @Published var selected:Host?
+    @Published var consoles:[Console]=[]
+    @Published var active:Console?
+    @Published var inventory:Inventory?
+    @Published var busy=false
+    @Published var problem=""
+    @Published var filter=""
+    @Published var sheet:Sheet?
+    @Published var pinned:Set<String>=[]
+    @Published var collapsed:Set<String>=[]
+    @Published var sidebar=true
+    @Published var choosingServer=false
+    @Published var foldedServers=Set<String>()
+    @Published var allSessions=Set<String>()
+    var recovery:SessionRecovery?
+    let previewFeed=PreviewFeed()
+    @Published var revision=0
+    @Published private(set) var theme:TerminalTheme
+    private(set) var chrome:WorkspaceColors
+    @Published var lettering=TerminalLettering.saved {
+        didSet {
+            store.set(lettering.rawValue,forKey:"terminalLettering")
+            for c in consoles {c.resizeFont(fontSize,style:lettering)}
+        }
+    }
+    @Published var contrast=UserDefaults.standard.object(forKey:"terminalContrast") as? Bool ?? true {
+        didSet {store.set(contrast,forKey:"terminalContrast");applyColors()}
+    }
+    func setTheme(_ new:TerminalTheme,file:URL?=nil) {
+        chrome=WorkspaceColors(new)
+        theme=new
+        NSApp?.appearance=NSAppearance(named:new.dark ? .darkAqua:.aqua)
+        store.set(file?.path ?? new.name,forKey:"terminalTheme");applyColors()
+    }
+    private func applyColors() {
+        for c in consoles { c.apply(theme,contrast:contrast) }
+    }
+    @Published var closing:Console?
+    @Published var removal:Host?
+    @Published var termination:SessionTarget?
+    @Published var terminating:SessionTarget?
+    @Published var sessionError:String?
+    @Published var fontSize:Double=14 {
+        didSet { UserDefaults.standard.set(fontSize,forKey:"terminalSize") }
+    }
+    var editor:Host?
+    var pendingCreation:(Host,RemoteSession,Bool)?
+    func finishPresentation() {
+        guard let (host,item,codex)=pendingCreation else {return}
+        pendingCreation=nil
+        open(host,item,create:true,codex:codex)
+    }
+    private var custom:[Host]=[]
+    private var originals:[Host]=[]
+    private var imported:[String:Host]=[:]
+    @Published private var platforms:[String:(Host,String)]=[:]
+    func rememberPlatform(_ inventory:Inventory,for host:Host) {
+        if let old=platforms[host.id],old.0==host,old.1==inventory.platform {return}
+        platforms[host.id]=(host,inventory.platform)
+    }
+    func supportsMacUnlock(_ host:Host)->Bool {
+        if let (saved,platform)=platforms[host.id],saved.sameDestination(as:host) {
+            return platform.hasPrefix("macos-")
+        }
+        return false
+    }
+    private var request=UUID()
+    let store:UserDefaults
+    init(store:UserDefaults = .standard) {
+        self.store=store
+        let initial=TerminalTheme.saved()
+        theme=initial;chrome=WorkspaceColors(initial)
+        if let data=store.data(forKey:"customHosts"),let value=try? JSONDecoder().decode([Host].self,from:data) {custom=value}
+        if let data=store.data(forKey:"importedOverrides"),let value=try? JSONDecoder().decode([String:Host].self,from:data) {imported=value}
+        pinned=Set(store.stringArray(forKey:"pins") ?? [])
+        fontSize=max(10,min(26,store.object(forKey:"terminalSize") as? Double ?? 14))
+        reload()
+        let last=store.string(forKey:"lastHost")
+        selected=hosts.first{$0.id==last} ?? hosts.first
+    }
+    func reload() {
+        var reader=HostReader()
+        originals=reader.load()
+        hosts=custom+originals.map { original in
+            guard var h=imported[original.id] else {return original}
+            if h.overrides != true {
+                h.user=original.user;h.port=original.port;h.address=original.address
+            }
+            h.group=original.group
+            return h
+        }
+        if let current=selected { selected=hosts.first{$0.id==current.id} ?? hosts.first }
+    }
+    func pin(_ host:Host) {
+        if pinned.contains(host.id) {pinned.remove(host.id)} else {pinned.insert(host.id)}
+        store.set(Array(pinned),forKey:"pins")
+    }
+    func edit(_ h:Host) { editor=h;sheet = .edit }
+    func saveHost(_ value:Host) {
+        var h=value
+        if !h.custom {
+            h.overrides=h.usesKeychain || h.unlockReference != nil || !(originals.first{$0.id==h.id}?.sameDestination(as:h) ?? false)
+            imported[h.id]=h
+            store.set(try? JSONEncoder().encode(imported),forKey:"importedOverrides")
+            if selected != h {inventory=nil}
+            reload();filter="";select(h)
+            return
+        }
+        guard h.valid else {return}
+        custom.removeAll{$0.id==h.id};custom.insert(h,at:0)
+        store.set(try? JSONEncoder().encode(custom),forKey:"customHosts")
+        reload();filter="";select(h)
+    }
+    func delete(_ h:Host) {
+        do { try LoginStore.erase(h.unlockID);try LoginStore.erase(h.secretID) } catch { problem=error.localizedDescription;return }
+        custom.removeAll{$0.id==h.id}
+        store.set(try? JSONEncoder().encode(custom),forKey:"customHosts")
+        reload();inventory=nil;problem=""
+        if let h=selected {select(h)}
+    }
+    func presented(_ entry:RemoteSession,on host:Host)->RemoteSession {
+        guard let open=consoles.first(where:{$0.host.sameDestination(as:host) && $0.item.id==entry.id && !$0.ended}),
+              let title=RemoteSession.taskName(open.title) else {return entry}
+        var view=entry
+        view.taskTitle=title
+        return view
+    }
+    func back() {
+        if active?.isLocal==true {
+            if let other=consoles.filter({!$0.isLocal}).max(by:{$0.lastOpened<$1.lastOpened}) {activate(other)}
+            else {active=nil;sidebar=true;recovery?.save()}
+        } else if let selected {select(selected)}
+    }
+    func select(_ host:Host) {
+        let same=selected==host
+        active=nil;selected=host
+        if !same {inventory=nil}
+        problem=""
+        store.set(host.id,forKey:"lastHost")
+        recovery?.save()
+        refresh()
+    }
+    func refresh() {
+        guard let h=selected else {return}
+        busy=true
+        if !problem.isEmpty {problem=""}
+        let key=UUID();request=key
+        Task {
+            do {
+                let list=try await SSH.inspect(h)
+                guard key==request else {return}
+                rememberPlatform(list,for:h)
+                let next=list.preservingOrder(of:inventory)
+                if inventory != next {inventory=next}
+                if previewFeed.offline {revision+=1}
+            } catch {
+                guard key==request else {return}
+                problem=error.localizedDescription
+            }
+            busy=false
+        }
+    }
+    func open(_ h:Host,_ entry:RemoteSession,create:Bool=false, codex:Bool=false) {
+        if entry.kind != .plain,let existing=consoles.first(where:{$0.host.sameDestination(as:h) && $0.item.id==entry.id && !$0.ended}) {
+            activate(existing);return
+        }
+        if entry.kind != .plain {
+            consoles.removeAll { $0.ended && $0.host.sameDestination(as:h) && $0.item.id==entry.id }
+        }
+        let console=makeConsole(h,entry,create:create,codex:codex)
+        consoles.append(console);activate(console)
+    }
+    func makeConsole(_ h:Host,_ entry:RemoteSession,create:Bool,codex:Bool,resuming:Bool=false,localShell:LocalShell?=nil)->Console {
+        var endpoint=h
+        if let (known,platform)=platforms[h.id],known.sameDestination(as:h),!platform.hasPrefix("macos-") {
+            endpoint.unlockID=nil;endpoint.reuseLoginForUnlock=nil
+        }
+        let console=Console(host:endpoint,item:entry,create:create,codex:codex,resuming:resuming,localShell:localShell)
+        console.apply(theme,contrast:contrast)
+        console.closeRequested={ [weak self, weak console] in
+            if let self,let console,active === console {close(console)}
+        }
+        console.onChange={ [weak self] in self?.objectWillChange.send() }
+        console.onAction={ [weak self] in self?.recovery?.recordAction() }
+        console.onSessionChange={ [weak self,weak console] in
+            guard let console else {return}
+            self?.recovery?.changed(console)
+        }
+        console.isViewing={ [weak self,weak console] in
+            guard let console,self?.active === console,let win=console.terminal.window else {return false}
+            return win.isKeyWindow && win.occlusionState.contains(.visible)
+        }
+        return console
+    }
+    func activate(_ c:Console) {
+        if !c.isLocal,selected?.id != c.host.id {inventory=nil;request=UUID();busy=false}
+        c.lastOpened=DispatchTime.now().uptimeNanoseconds
+        c.acknowledge()
+        foldedServers.remove(c.host.id)
+        active=c
+        if !c.isLocal {
+            selected=hosts.first{$0.id==c.host.id} ?? c.host
+            store.set(c.host.id,forKey:"lastHost")
+        }
+        recovery?.save()
+        DispatchQueue.main.async { [weak self] in if self?.active === c {c.focus()} }
+    }
+    func direct() {
+        guard let h=selected else {return}
+        open(h,RemoteSession(kind:.plain,name:"SSH"))
+    }
+    func close(_ c:Console,force:Bool=false) {
+        if c.item.kind == .plain && !c.ended && !force { closing=c;return }
+        consoles.removeAll{$0.id==c.id}
+        c.stop()
+        if active===c {
+            if let next=consoles.max(by:{$0.lastOpened < $1.lastOpened}) {activate(next)}
+            else if c.isLocal {active=nil;sidebar=true}
+            else if let h=selected {select(h)}
+        }
+        recovery?.save()
+    }
+    func reconnect(_ c:Console) {
+        if c.isLocal {
+            guard c.ended,consoles.contains(c) else {return}
+            consoles.removeAll{$0===c};c.stop();openLocal();return
+        }
+        guard consoles.contains(c),let h=hosts.first(where:{$0.id==c.host.id}),
+              h.sameDestination(as:c.host),h.custom==c.host.custom else {
+            sessionError="服务器配置已变更，请从服务器列表重新打开。"
+            return
+        }
+        consoles.removeAll{$0.id==c.id}
+        let restartCreation=c.requestedCreation && !c.started
+        c.stop();open(h,c.item,create:restartCreation,codex:restartCreation && c.requestedCodex)
+        if let next=active,next.item==c.item,next.editor==nil {next.editor=c.editor;next.nativeInput=c.nativeInput}
+    }
+    func jump(_ number:Int) {
+        let ordered=openServers().flatMap(\.sessions)
+        let index=number == 9 ? ordered.count-1:number-1
+        if ordered.indices.contains(index) {activate(ordered[index])}
+    }
+    func navigate(_ delta:Int) {
+        if !consoles.isEmpty {
+            let current=consoles.firstIndex(where:{$0===active}) ?? -1
+            activate(consoles[(current+delta+consoles.count)%consoles.count])
+        }
+    }
+    func zoom(_ delta:Double) { fontSize=max(10,min(26,fontSize+delta)) }
+    var sections:[(String,[Host])] {
+        let list=hosts.filter{$0.matches(filter)}.sorted(by:Host.orderedByName)
+        var groups:[(String,[Host])]=[]
+        let stars=list.filter{pinned.contains($0.id)}
+        if !stars.isEmpty {groups.append(("已置顶",stars))}
+        let others=list.filter{!pinned.contains($0.id)}
+        var seen=Set<String>()
+        for h in others where seen.insert(h.group).inserted { groups.append((h.group,others.filter{$0.group==h.group})) }
+        return groups
+    }
+}

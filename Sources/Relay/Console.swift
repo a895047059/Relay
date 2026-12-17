@@ -1,0 +1,338 @@
+import AppKit
+import SwiftUI
+import SwiftTerm
+
+@MainActor final class Console: NSObject, ObservableObject, Identifiable, LocalProcessTerminalViewDelegate {
+    let id = UUID()
+    let host: Host
+    let localShell:LocalShell?
+    var isLocal:Bool {localShell != nil}
+    private(set) var item: RemoteSession
+    let resuming:Bool
+    let terminal: RelayTerminal
+    var inputRevision=0
+    private(set) var lastAction=Date()
+    func restoreLastAction(_ date:Date) { lastAction=min(Date(),date) }
+    func recordAction() {
+        let now=Date()
+        if now.timeIntervalSince(lastAction) >= 60 {objectWillChange.send()}
+        lastAction=now
+        onAction?()
+    }
+    var lastOpened=DispatchTime.now().uptimeNanoseconds
+    @Published var activity=SessionActivity.idle
+    var pendingFinish:DispatchWorkItem?
+    var isViewing:(()->Bool)?
+    @Published var pendingPaths:String?
+    let command: String?
+    let requestedCreation: Bool
+    let requestedCodex: Bool
+    @Published var waiting=false
+    var connectionLabel:String {
+        if isLocal {return ended ? "本地终端已结束":connected ? "本地终端":"正在启动本地终端…"}
+        if retryPending {return "连接中断，等待重连…"}
+        if ended {return "连接已结束"}
+        if connected {return item.kind.rawValue}
+        if waiting {return started ? "尚未收到远端响应":"终端未启动"}
+        return "正在连接…"
+    }
+    @Published var ended = false
+    @Published var title = ""
+    var displayName:String { RemoteSession.taskName(title) ?? item.displayName }
+    var subtitle:String { displayName == item.name ? title:item.name }
+    @Published var question = false
+    @Published var connected = false
+    @Published var localSelection = false
+    @Published var info = ""
+    var editor:PromptEditor?
+    var promptTheme=TerminalTheme.saved()
+    @Published var nativeInput=false
+    @Published var promptVisible=false
+    var files:FileWindow?
+    var reportedDirectory=""
+    let uploadMeter=UploadMeter()
+    @Published var sending = false
+    var started = false
+    private var unlock:MacUnlock?
+    @Published var unlockNotice=""
+    private func handleUnlock(_ title:String)->Bool {
+        guard let prefix=unlock?.prefix,title.hasPrefix(prefix),!ended else {return false}
+        let status=String(title.dropFirst(prefix.count))
+        if let key=unlock?.challenge(title),let ref=host.unlockReference {
+            let deadline=Date().addingTimeInterval(14)
+            unlockNotice="正在解锁远端钥匙串…"
+            Task { [weak self] in
+                let packet=await Task.detached(priority:.userInitiated) {
+                    LoginStore.password(ref).flatMap{MacUnlock.seal($0,publicKey:key)}
+                }.value
+                guard let self,!self.ended,self.unlock?.prefix==prefix,Date()<deadline else {return}
+                self.terminal.process.send(data:Array(((packet ?? "")+"\n").utf8)[...])
+            }
+        } else if status=="open" || status=="unavailable" || status=="failed" {
+            unlock=nil
+            if status=="open" {
+                unlockNotice=item.kind != .plain && !requestedCreation ? "本次 SSH 已解锁。若旧会话仍提示登录，请在旧会话内解锁或新建会话。":"远端钥匙串已解锁"
+            } else {
+                unlockNotice=status=="unavailable" ? "未自动解锁。请检查远端 Mac 的用户名和命令行工具。":"未能解锁远端钥匙串。可继续使用终端，或编辑服务器检查密码。"
+            }
+        }
+        return true
+    }
+    var closeRequested:(()->Void)?
+    var onAction:(()->Void)?
+    var onSessionChange:(()->Void)?
+    var disconnected=false
+    var reconnectAttempts=0
+    @Published var retryPending=false
+    var onChange: (() -> Void)?
+    private var sampling: DispatchSourceUserDataAdd?
+    private var fontSize:Double = 0
+    private var lettering=TerminalLettering.saved
+    init(host:Host,item:RemoteSession,create:Bool,codex:Bool=false,resuming:Bool=false,localShell:LocalShell?=nil) {
+        self.localShell=localShell
+        self.resuming=resuming
+        self.host=host; self.item=item; requestedCreation=create; requestedCodex=codex
+        if localShell != nil {command=nil}
+        else if resuming || (!create && item.hasInstanceID) {command=SessionTarget(host:host,entry:item).resumeCommand()}
+        else {command=SSH.command(item,create:create,codex:codex)}
+        var options=TerminalOptions(scrollback:10000,regionalIndicatorWidth:item.kind == .tmux ? .narrow:.wide)
+        options.legacyTrigramWidth = item.kind == .tmux && item.legacySymbols
+        options.relayPrompts = localShell != nil || item.kind != .plain
+        options.relayTmux = item.kind == .tmux
+        terminal = RelayTerminal(frame:CGRect(x:0,y:0,width:800,height:540),font:.monospacedSystemFont(ofSize:14,weight:lettering.weight),options:options)
+        super.init()
+        terminal.fontSmoothing=lettering == .soft
+        terminal.owner=self
+        terminal.registerForDraggedTypes([.fileURL]+TerminalClipboard.imageTypes)
+        terminal.processDelegate=self
+        terminal.optionAsMetaKeyForFunctionalKeys=true
+        let initialTheme=TerminalTheme.saved()
+        initialTheme.install(terminal,improve:UserDefaults.standard.object(forKey:"terminalContrast") as? Bool ?? true)
+        dark=initialTheme.dark
+        let signal=DispatchSource.makeUserDataAddSource(queue:.main)
+        signal.setEventHandler { [weak self] in self?.scheduleRead() }
+        signal.resume()
+        sampling=signal
+        terminal.setProcessOutputHandler { signal.add(data:1) }
+        DispatchQueue.main.asyncAfter(deadline:.now()+15) { [weak self] in
+            guard let self, !self.connected, !self.ended else {return}
+            self.waiting=true
+        }
+    }
+    private var scheduled=false
+    private var samplingNow=false
+    private var sampleAgain=false
+    private func scheduleRead() {
+        guard !scheduled && !ended else {return}
+        if samplingNow {sampleAgain=true;return}
+        scheduled=true
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.32) { [weak self] in
+            guard let self else {return}
+            self.scheduled=false
+            guard !self.ended else {return}
+            self.samplingNow=true
+            Task { [terminal=self.terminal] in
+                // SwiftTerm copies under its render lock. Don't wait for it on the UI thread.
+                let (running,question)=await Task.detached(priority:.utility) {
+                    let text=terminal.visibleRowsText(0..<256).joined(separator:"\n")
+                    let tail=text.suffix(2500)
+                    return (SessionActivity.running(in:text),tail.contains("to answer") && tail.contains("question"))
+                }.value
+                self.samplingNow=false
+                guard !self.ended else {return}
+                self.updateActivity(running:running)
+                if self.question != question {self.question=question}
+                if !self.connected {
+                    self.waiting=false;self.connected=true
+                    if self.requestedCreation {await self.identifyCreatedSession()}
+                }
+                self.surround?.syncPrompt()
+                if self.sampleAgain {self.sampleAgain=false;self.scheduleRead()}
+            }
+        }
+    }
+    private func identifyCreatedSession() async {
+        guard item.kind != .plain,item.instance.isEmpty else {return}
+        // The first PTY output can precede registration in the remote list.
+        for delay in [0,1,3,8] {
+            if delay>0 {try? await Task.sleep(for:.seconds(delay))}
+            guard !ended else {return}
+            guard let list=try? await SSH.inspect(host),!ended,
+                  let live=list.entries.first(where:{$0.id==item.id}),live.hasInstanceID,live.connected else {continue}
+            item.instance=live.instance
+            onSessionChange?()
+            return
+        }
+    }
+    func resizeFont(_ size:Double,style:TerminalLettering?=nil) {
+        let next=style ?? lettering
+        guard size != fontSize || next != lettering else {return}
+        fontSize=size;lettering=next
+        terminal.fontSmoothing=next == .soft
+        terminal.font = .monospacedSystemFont(ofSize:size,weight:next.weight)
+        surround?.syncPrompt()
+    }
+    @Published var frameSelected=false
+    var dark=false
+    weak var surround: TerminalSurround?
+    func frameFocus() { surround?.selectFrame() }
+    func apply(_ theme:TerminalTheme,contrast:Bool) {
+        promptTheme=theme
+        dark=theme.dark
+        theme.install(terminal,improve:contrast)
+        surround?.syncPrompt()
+    }
+    func focus() {
+        if frameSelected {frameSelected=false}
+        terminal.window?.makeFirstResponder(terminal)
+    }
+    func launch(background:Bool=false) {
+        guard !ended,!started,(background && resuming) || terminal.window != nil,
+              terminal.bounds.width>120 else {return}
+        started=true
+        if reconnectAttempts>0 {
+            DispatchQueue.main.asyncAfter(deadline:.now()+60) { [weak self] in
+                if let self,self.connected,!self.ended {self.reconnectAttempts=0}
+            }
+        }
+        try? terminal.setUseMetal(true)
+        var env=ProcessInfo.processInfo.environment
+        env["TERM"]="xterm-256color";env["COLORTERM"]="truecolor";env["LANG"]="en_US.UTF-8"
+        env["COLORFGBG"]=dark ? "15;0":"0;15";env["TERM_PROGRAM"]="Relay"
+        let allow = ["TERM","COLORTERM","LANG","COLORFGBG","TERM_PROGRAM","HOME","USER","LOGNAME","SSH_AUTH_SOCK","PATH","TMPDIR","SHELL"]
+        var filtered=env.filter {allow.contains($0.key)}
+        if let localShell {
+            localShell.start(terminal,environment:filtered)
+            if !background {focus()}
+            return
+        }
+        LoginStore.configure(host,environment:&filtered,interactive:!resuming)
+        let args=interactiveArguments()
+        terminal.startProcess(executable:"/usr/bin/ssh",args:args,
+                              environment:filtered.map { $0.key+"="+$0.value })
+        if !background {focus()}
+    }
+    func interactiveArguments()->[String] {
+        var args=SSH.args(host,command)
+        if host.unlockReference != nil {
+            let attempt=MacUnlock()
+            unlock=attempt
+            args=["-o","StrictHostKeyChecking=yes","-o","ControlPath=none","-o","ControlMaster=no"] +
+                SSH.args(host,attempt.command(command,user:host.user))
+            DispatchQueue.main.asyncAfter(deadline:.now()+45) { [weak self] in
+                guard let self,!self.ended,self.unlock?.prefix==attempt.prefix else {return}
+                self.unlock=nil
+                self.unlockNotice="未收到解锁结果，请在远端检查钥匙串。"
+            }
+        }
+        if resuming {
+            args=["-o","StrictHostKeyChecking=yes","-o",host.usesKeychain ? "BatchMode=no":"BatchMode=yes"]+args
+        }
+        return args
+    }
+    func stop() {
+        files?.dismiss();files=nil
+        onSessionChange=nil
+        terminal.setProcessOutputHandler(nil)
+        sampling?.cancel();sampling=nil;pendingFinish?.cancel();pendingFinish=nil
+        if started && !ended {
+            if isLocal {LocalShell.hangUp(pid:terminal.process.shellPid)}
+            terminal.terminate()
+        }
+        ended=true
+    }
+    func answer() {
+        guard !ended else {return}
+        terminal.send(txt:"\u{1b}[1;3A")
+        focus()
+    }
+    func toggleSelect() {
+        localSelection.toggle()
+        terminal.allowMouseReporting = !localSelection
+        surround?.syncPrompt()
+        focus()
+    }
+    func upload(_ url:URL) {
+        if isLocal {receive(.files([url]));return}
+        guard !sending else {return}
+        sending=true;info=""
+        let progress=uploadMeter.begin()
+        Task {
+            do {
+                let path=try await SSH.upload(host,file:url,progress:progress)
+                uploadMeter.finish(success:true)
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(path,forType:.string)
+                info="已上传，远端路径已复制"
+            } catch { uploadMeter.finish(success:false);info=error.localizedDescription }
+            sending=false
+            if terminal.window?.isKeyWindow==true && !ended {focus()}
+        }
+    }
+    func chooseFile() {
+        let panel=NSOpenPanel()
+        panel.canChooseDirectories=isLocal;panel.allowsMultipleSelection=isLocal
+        guard let w=terminal.window else { return }
+        panel.beginSheetModal(for:w) { [weak self] response in
+            guard response == .OK,let self,let url=panel.url else {return}
+            if isLocal {focus();receive(.files(panel.urls))} else {upload(url)}
+        }
+    }
+    func processTerminated(source:TerminalView,exitCode:Int32?) {
+        guard !ended else {return}
+        disconnected=item.hasInstanceID && (exitCode==255 || exitCode==nil)
+        finishActivity(exited:true);ended=true;connected=false;question=false;onChange?()
+        onSessionChange?()
+    }
+    func processFailedToStart(source:TerminalView,error:LocalProcessError) {
+        guard !ended else {return}
+        if isLocal {info="无法启动本地 Shell，请检查账户的登录 Shell 设置。"}
+        disconnected=item.hasInstanceID
+        finishActivity(exited:true);ended=true;onChange?()
+        onSessionChange?()
+    }
+    func setTerminalTitle(source:LocalProcessTerminalView,title:String) {
+        if handleUnlock(title) {return}
+        let s=String(title.filter{!$0.isNewline && !$0.isASCIIControl}.prefix(180))
+        if self.title != s {
+            let previous=displayName
+            self.title=s
+            if previous != displayName {onChange?()}
+        }
+    }
+    func sizeChanged(source:LocalProcessTerminalView,newCols:Int,newRows:Int) {}
+    func hostCurrentDirectoryUpdate(source:TerminalView,directory:String?) {
+        reportedDirectory=directory.flatMap { value in
+            value.hasPrefix("/") ? value : URL(string:value).flatMap {$0.isFileURL ? $0.path:nil}
+        } ?? ""
+    }
+}
+private extension Character {
+    var isASCIIControl:Bool { asciiValue.map { $0 < 32 || $0 == 127 } ?? false }
+}
+
+struct TerminalPanel: NSViewRepresentable {
+    let console:Console
+    let size:Double
+    let back:()->Void
+    func makeNSView(context:Context) -> NSView {
+        // Keep the current terminal size until SwiftUI supplies the actual panel bounds.
+        let container=TerminalSurround(frame:.zero)
+        let term=console.terminal
+        term.removeFromSuperview()
+        container.console=console;container.back=back;console.surround=container
+        term.autoresizingMask=[]
+        container.addSubview(term)
+        return container
+    }
+    func updateNSView(_ nsView:NSView,context:Context) {
+        console.resizeFont(size)
+        (nsView as? TerminalSurround)?.prepareTerminal()
+        if console.ended || console.localSelection || console.nativeInput {
+            (nsView as? TerminalSurround)?.syncPrompt()
+        }
+    }
+    func sizeThatFits(_ proposal:ProposedViewSize,nsView:NSView,context:Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by:CGSize(width:760,height:500))
+    }
+}
