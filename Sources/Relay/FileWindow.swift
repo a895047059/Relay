@@ -1,6 +1,8 @@
 import SwiftUI
 
 @MainActor final class FileWindow: NSObject, NSWindowDelegate {
+    private var localizedTitle:String {tr("Files · ")+(model.localOnly ? tr("This Mac"):model.host.name)}
+    @objc private func updateTitle() {window?.title=localizedTitle}
     let model: FileBrowser
     private(set) var window:NSWindow?
     init(host:Host,session:RemoteSession,store:UserDefaults = .standard,localOnly:Bool=false) {
@@ -11,13 +13,14 @@ import SwiftUI
         if window==nil {
             let w=NSWindow(contentRect:NSRect(x:0,y:0,width:636,height:394),
                            styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
-            w.title="文件 · "+model.host.name
+            w.title=localizedTitle
             w.subtitle=session.name
             w.isReleasedWhenClosed=false
             w.contentView=NSHostingView(rootView:RemoteFilesView(model:model))
             w.contentMinSize=NSSize(width:530,height:300)
             w.center();w.delegate=self
             window=w
+            NotificationCenter.default.addObserver(self,selector:#selector(updateTitle),name:LanguageSettings.changed,object:nil)
             model.openWindow(w)
             if !model.localOnly {model.local.load(model.local.preferred ?? LocalFiles.downloads)}
         }
@@ -35,6 +38,7 @@ import SwiftUI
         else if !model.busy {model.browse(".")}
     }
     func windowWillClose(_ notification:Notification) {
+        NotificationCenter.default.removeObserver(self,name:LanguageSettings.changed,object:nil)
         window=nil;model.clearWindow()
     }
     func dismiss() {window?.close()}
@@ -80,7 +84,7 @@ struct DownloadChoice {
     func openBrowser(_ url:URL) {
         guard let app=NSWorkspace.shared.urlForApplication(toOpen:URL(string:"https://example.org")!) else {return}
         NSWorkspace.shared.open([url],withApplicationAt:app,configuration:.init()) { [weak self] _,failure in
-            if failure != nil {Task { @MainActor in self?.error="无法打开浏览器。" }}
+            if failure != nil {Task { @MainActor in self?.error=tr("Could not open the browser.") }}
         }
     }
     @Published var error=""
@@ -104,7 +108,8 @@ struct DownloadChoice {
         window=w;hidden=false
     }
     func clearWindow() {
-        hidden=true;window=nil
+        hidden=true;NotificationCenter.default.removeObserver(self,name:LanguageSettings.changed,object:nil)
+        window=nil
         reject()
         if !downloading {cancel()}
         listing=nil;preview=nil;previousPages=[];filter="";address="";remoteRows=[]
@@ -113,7 +118,7 @@ struct DownloadChoice {
     func cancel() {
         generation=UUID()
         job?.cancel();job=nil;busy=false;downloading=false;loadingPreview=false
-        message="已取消"
+        message=tr("Canceled")
     }
     func browse(_ path:String,query:String="",pages:[String]=[]) {
         guard !downloading,pending==nil else {return}
@@ -179,8 +184,8 @@ struct DownloadChoice {
         if original==nil {preview=nil}
         target=path
         let label=(path as NSString).lastPathComponent
-        message=action=="browse" ? "正在读取目录…":(downloading ? "正在下载 ":"正在读取 ")+label
-        if original != nil {message="正在保存到本机…"}
+        message=action=="browse" ? tr("Reading folder…"):(downloading ? tr("Downloading "):tr("Reading "))+label
+        if original != nil {message=tr("Saving to this Mac…")}
         meter.sample=(0,nil)
         let request=FileQuery(session,cwd:cwd,path:path,action:action,filter:query,after:pages.last ?? "")
         job=Task { [self] in
@@ -212,7 +217,7 @@ struct DownloadChoice {
                     if hidden {return}
                     display(page);previousPages=pages;target="";preview=nil
                     activeFilter=query;filter=query
-                    message=page.fallback ? "未获取会话目录，已打开主目录。":""
+                    message=page.fallback ? tr("Session folder unavailable. Opened the home folder."):""
                 case let .preview(content):
                     preview=content
                     if localOnly,local.directory.path != content.reference.url.deletingLastPathComponent().path {
@@ -225,7 +230,7 @@ struct DownloadChoice {
                     message=content.description
                 case let .saved(url),let .moved(url,_):
                     failure=nil
-                    saved=url;message="已保存"
+                    saved=url;message=tr("Saved")
                     if case let .moved(_,version)=result {
                         let ref=try await Task.detached(priority:.utility) {
                             try PreviewReference(url,version:version)
@@ -253,7 +258,7 @@ struct DownloadChoice {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                     return
                 }
-                self.error=(error as? RemoteFailure)?.message ?? (saved==nil ? "无法完成传输，请检查网络和磁盘空间。":"已下载，无法打开浏览器。")
+                self.error=(error as? RemoteFailure)?.message ?? (saved==nil ? tr("Transfer failed. Check your network and disk space."):tr("Downloaded, but the browser could not open."))
                 canSave=action=="preview";message=""
             }
         }
@@ -274,20 +279,20 @@ struct DownloadChoice {
         let id=UUID()
         generation=id;busy=true;downloading=true;error="";saved=nil;canSave=false
         meter.sample=(0,nil)
-        message="正在上传 "+(urls.count==1 ? urls[0].lastPathComponent:"\(urls.count) 项")
+        message=tr("Uploading ")+(urls.count==1 ? urls[0].lastPathComponent:tr("{0} items", urls.count))
         let update=progress(id)
         job=Task { [self] in
             do {
                 let uploaded=try await DirectoryUpload().upload(urls,to:directory,host:host) {update($0,$1)}
                 guard generation==id else {return}
-                let result="已上传 "+(uploaded.count==1 ? uploaded[0]:"\(uploaded.count) 项")
+                let result=tr("Uploaded ")+(uploaded.count==1 ? uploaded[0]:tr("{0} items", uploaded.count))
                 if !hidden,directory==listing.path {
                     try? await refreshDirectory(directory,id:id)
                 }
                 if generation==id {message=result}
             } catch {
                 guard generation==id else {return}
-                self.error=(error as? RemoteFailure)?.message ?? "无法上传，请确认文件可读且目标目录可写。"
+                self.error=(error as? RemoteFailure)?.message ?? tr("Upload failed. Check read access to the file and write access to the destination.")
             }
             if generation==id {busy=false;downloading=false;loadingPreview=false;job=nil}
         }

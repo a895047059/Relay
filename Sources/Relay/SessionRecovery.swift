@@ -161,7 +161,7 @@ extension Workspace {
         guard inventory.entries.contains(where:{$0.id==c.item.id && $0.instance==c.item.instance}) else {
             c.disconnected=false
             c.retryPending=false
-            c.info="原会话已结束或已被替换，请返回服务器查看。"
+            c.info=tr("The original session ended or was replaced. Check the server.")
             save()
             return
         }

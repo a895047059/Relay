@@ -10,11 +10,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/a895047059/Relay/releases/download/v1.7.12/Relay-1.7.12-arm64.dmg"><img src="../Brand/Download-pt-BR.png" height="46" alt="Baixar para Mac (DMG)"></a>
+  <a href="https://github.com/a895047059/Relay/releases/download/v1.8.0/Relay-1.8.0-arm64.dmg"><img src="../Brand/Download-pt-BR.png" height="46" alt="Baixar para Mac (DMG)"></a>
 </p>
 
 <p align="center">
-  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.7.12">v1.7.12</a> · <a href="https://relay.resourse.cn/update/Relay-1.7.12-arm64.dmg">Download alternativo</a> · <a href="../../LICENSE">MIT</a>
+  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.8.0">v1.8.0</a> · <a href="https://relay.resourse.cn/update/Relay-1.8.0-arm64.dmg">Download alternativo</a> · <a href="../../LICENSE">MIT</a>
 </p>
 
 https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
@@ -25,9 +25,9 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 
 ## Instalar o Relay
 
-**[Baixar para Mac · DMG](https://github.com/a895047059/Relay/releases/download/v1.7.12/Relay-1.7.12-arm64.dmg)** · [Download alternativo](https://relay.resourse.cn/update/Relay-1.7.12-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.7.12/Relay-1.7.12-arm64.dmg.sha256)
+**[Baixar para Mac · DMG](https://github.com/a895047059/Relay/releases/download/v1.8.0/Relay-1.8.0-arm64.dmg)** · [Download alternativo](https://relay.resourse.cn/update/Relay-1.8.0-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.8.0/Relay-1.8.0-arm64.dmg.sha256)
 
-Abra a imagem de disco e arraste o **Relay** para **Aplicativos**. A interface e o vídeo estão em chinês simplificado.
+Abra a imagem de disco e arraste o **Relay** para **Aplicativos**. O idioma inicial é o inglês. Pressione **⌘,** e escolha um dos dez idiomas em **Language** sem fechar os terminais. O vídeo está em chinês simplificado.
 
 > O aplicativo foi assinado localmente e não foi notarizado pela Apple. O macOS pode bloquear sua execução.
 
@@ -35,11 +35,11 @@ Abra a imagem de disco e arraste o **Relay** para **Aplicativos**. A interface e
 <summary>Conferir o hash SHA-256 do arquivo baixado</summary>
 
 ```sh
-shasum -a 256 ~/Downloads/Relay-1.7.12-arm64.dmg
+shasum -a 256 ~/Downloads/Relay-1.8.0-arm64.dmg
 ```
 
 ```text
-cbacc97cab5fdfb13351832497f44d74ce296a44aa5ad00d161e8b1b0d1e708a
+6fd29e1c2b9d377d39fbaa4ec4c53236aae3b08668617bd798d751944fda1664
 ```
 
 </details>

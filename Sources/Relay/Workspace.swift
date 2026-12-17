@@ -235,7 +235,7 @@ enum Sheet: String,Identifiable {
         }
         guard consoles.contains(c),let h=hosts.first(where:{$0.id==c.host.id}),
               h.sameDestination(as:c.host),h.custom==c.host.custom else {
-            sessionError="服务器配置已变更，请从服务器列表重新打开。"
+            sessionError=tr("Server settings changed. Reopen it from the server list.")
             return
         }
         consoles.removeAll{$0.id==c.id}

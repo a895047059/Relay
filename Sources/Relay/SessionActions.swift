@@ -10,7 +10,7 @@ struct SessionTarget:Equatable {
     // Check name and creation identity on the same SSH connection as the action.
     private func identityGuard() throws -> String {
         guard RemoteSession.validName(entry.name),entry.hasInstanceID else {
-            throw RemoteFailure("无法核对会话身份，请刷新后再试。")
+            throw RemoteFailure(tr("Cannot verify session identity. Refresh and try again."))
         }
         let target=SSH.quote(entry.name)
         let isZ=entry.kind == .zmx
@@ -61,7 +61,7 @@ extension Workspace {
     func endSession(_ target:SessionTarget) {
         guard terminating==nil,selected==target.host,active==nil,
               inventory?.entries.contains(target.entry)==true else {
-            sessionError="会话列表已变化，请刷新后重新选择。"
+            sessionError=tr("Session list changed. Refresh and select again.")
             return
         }
         terminating=target
@@ -80,12 +80,12 @@ extension Workspace {
                         close(c)
                     }
                 case "RELAY_SESSION_CHANGED":
-                    sessionError="原会话已结束或已被替换，没有删除其他会话。"
+                    sessionError=tr("The original session ended or was replaced. No other session was deleted.")
                 default:
-                    sessionError="服务器未确认删除「\(target.entry.name)」，请检查会话状态。"
+                    sessionError=tr("The server did not confirm deletion of “{0}”. Check the session status.", target.entry.name)
                 }
             } catch {
-                sessionError="未能确认「\(target.entry.name)」的删除结果。"+error.localizedDescription
+                sessionError=tr("Could not confirm deletion of “{0}”.", target.entry.name)+error.localizedDescription
             }
         }
     }
@@ -97,12 +97,12 @@ struct SessionOptions:ViewModifier {
     let card:Bool
     private var pending:Bool { m.terminating?.matches(target.host,target.entry)==true }
     @ViewBuilder private var actions:some View {
-        Button("打开会话",systemImage:"arrow.up.left.and.arrow.down.right"){m.open(target.host,target.entry)}
+        Button(tr("Open Session"),systemImage:"arrow.up.left.and.arrow.down.right"){m.open(target.host,target.entry)}
         if m.consoles.contains(where:{target.matches($0.host,$0.item) && !$0.ended}) {
-            Button("断开并保留会话",systemImage:"pause.circle"){m.detach(target)}
+            Button(tr("Disconnect and Keep Session"),systemImage:"pause.circle"){m.detach(target)}
         }
         Divider()
-        Button("删除远程会话…",systemImage:"trash",role:.destructive){m.termination=target}
+        Button(tr("Delete Remote Session…"),systemImage:"trash",role:.destructive){m.termination=target}
             .disabled(m.terminating != nil || m.busy)
     }
     func body(content:Content)->some View {
@@ -116,7 +116,7 @@ struct SessionOptions:ViewModifier {
                             Image(systemName:"ellipsis").font(.system(size:14,weight:.semibold))
                                 .frame(width:30,height:28).contentShape(Rectangle())
                         }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                        .accessibilityLabel("管理会话 "+target.entry.name).help("管理会话")
+                        .accessibilityLabel(tr("Manage Session · ")+target.entry.name).help(tr("Manage Session"))
                     }
                 }.frame(width:32,height:card ? 52:36).padding(.trailing,card ? 8:0)
             }
@@ -126,14 +126,14 @@ struct SessionOptions:ViewModifier {
 struct SessionAlerts:ViewModifier {
     @EnvironmentObject var m:Workspace
     func body(content:Content)->some View {
-        content.alert("删除远程会话？",isPresented:Binding(get:{m.termination != nil},set:{if !$0 {m.termination=nil}}),presenting:m.termination){ target in
-            Button("取消",role:.cancel){}
-            Button("删除远程会话",role:.destructive){m.endSession(target)}
+        content.alert(tr("Delete remote session?"),isPresented:Binding(get:{m.termination != nil},set:{if !$0 {m.termination=nil}}),presenting:m.termination){ target in
+            Button(tr("Cancel"),role:.cancel){}
+            Button(tr("Delete Remote Session"),role:.destructive){m.endSession(target)}
         } message:{ target in
-            Text("将从「\(target.host.name)」删除 \(target.entry.kind.rawValue) 会话「\(target.entry.name)」。其中的任务会停止，所有连接都会断开，未保存的内容可能丢失。此操作无法撤销。")
+            Text(tr("Delete the {1} session “{2}” on “{0}”? All tasks will stop and connections will close. Unsaved work may be lost. This cannot be undone.", target.host.name, target.entry.kind.rawValue, target.entry.name))
         }
-        .alert("会话管理",isPresented:Binding(get:{m.sessionError != nil},set:{if !$0 {m.sessionError=nil}})){
-            Button("知道了",role:.cancel){}
+        .alert(tr("Session Management"),isPresented:Binding(get:{m.sessionError != nil},set:{if !$0 {m.sessionError=nil}})){
+            Button(tr("OK"),role:.cancel){}
         } message:{Text(m.sessionError ?? "")}
     }
 }

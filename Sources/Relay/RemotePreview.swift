@@ -14,8 +14,8 @@ struct RemotePreview {
     var lease:PreviewLease?
     var isHTML:Bool {if case .web(_,false)=body {return true};return false}
     var description:String {
-        if case .web=body {return "静态预览 · 已阻止脚本和外部资源"}
-        return "预览 · "+ByteCountFormatter.string(fromByteCount:reference.size,countStyle:.file)
+        if case .web=body {return tr("Static preview · Scripts and external resources blocked")}
+        return tr("Preview · ")+ByteCountFormatter.string(fromByteCount:reference.size,countStyle:.file)
     }
     static func html(_ path:String)->Bool {kind(path) == .html}
     static func image(_ path:String)->Bool {let k=kind(path);return k == .image || k == .svg}
@@ -43,12 +43,12 @@ struct RemotePreview {
         return kind(path)
     }
     static func read(_ ref:PreviewReference,path:String,lease:PreviewLease?=nil) throws -> RemotePreview {
-        guard ref.size<=32*1024*1024 else {throw RemoteFailure("文件超过 32 MB，请保存后查看。")}
+        guard ref.size<=32*1024*1024 else {throw RemoteFailure(tr("File exceeds 32 MB. Save to view."))}
         let file=try FileHandle(forReadingFrom:ref.url)
         defer {try? file.close()}
         let prefix=try file.read(upToCount:4096) ?? Data()
         let kind=detect(prefix,path:path)
-        let failure=RemoteFailure("无法预览此文件。")
+        let failure=RemoteFailure(tr("Cannot preview this file."))
         let body:Body
         func data() throws -> Data {
             try file.seek(toOffset:0)
@@ -65,7 +65,7 @@ struct RemotePreview {
                   let image=CGImageSourceCreateThumbnailAtIndex(src,0,options) else {throw failure}
             body = .image(image)
         case .text:
-            guard ref.size<=2*1024*1024 else {throw RemoteFailure("文本过大，请保存后查看。")}
+            guard ref.size<=2*1024*1024 else {throw RemoteFailure(tr("Text too large. Save to view."))}
             let value=try data()
             guard !value.contains(0),let text=String(data:value,encoding:.utf8) else {throw failure}
             body = .text(text)

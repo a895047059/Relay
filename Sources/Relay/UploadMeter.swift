@@ -99,7 +99,7 @@ struct UploadOverlay:View {
             }
             .allowsHitTesting(false)
             .accessibilityElement(children:.ignore)
-            .accessibilityLabel("上传进度")
+            .accessibilityLabel(tr("Upload progress"))
             .accessibilityValue("\(value)%")
         }
     }

@@ -16,6 +16,7 @@ struct RelayApp: App {
             Root().environmentObject(model)
                 .navigationTitle(Text(verbatim:model.active?.displayName ?? "Relay"))
                 .environment(\.chrome,model.chrome)
+                .environment(\.locale,Locale(identifier:LanguageSettings.shared.current.rawValue))
                 .preferredColorScheme(model.theme.dark ? .dark:.light)
                 .onAppear { delegate.model=model }
         }
@@ -23,53 +24,53 @@ struct RelayApp: App {
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(after:.appInfo) {
-                Button("检查更新…"){updates.check()}.disabled(!updates.ready || model.sheet != nil)
+                Button(tr("Check for Updates…")){updates.check()}.disabled(!updates.ready || model.sheet != nil)
             }
             CommandGroup(replacing:.appSettings) {
-                Button("偏好设置…"){model.sheet = .prefs}.keyboardShortcut(",")
+                Button(tr("Settings…")){model.sheet = .prefs}.keyboardShortcut(",")
             }
             CommandGroup(replacing:.newItem) {
-                Button("新建本地终端"){model.openLocal()}.keyboardShortcut("t",modifiers:[.command,.shift]).disabled(model.sheet != nil)
-                Button("添加服务器…"){model.sheet = .add}.keyboardShortcut("n")
-                Button("新建会话…"){model.sheet = .create}.keyboardShortcut("t").disabled(model.active?.isLocal==true || model.inventory == nil || model.busy)
-                Button("直接连接"){model.direct()}.keyboardShortcut("d",modifiers:[.command,.shift]).disabled(model.selected == nil || model.active?.isLocal==true)
+                Button(tr("New Local Terminal")){model.openLocal()}.keyboardShortcut("t",modifiers:[.command,.shift]).disabled(model.sheet != nil)
+                Button(tr("Add Server…")){model.sheet = .add}.keyboardShortcut("n")
+                Button(tr("New Session…")){model.sheet = .create}.keyboardShortcut("t").disabled(model.active?.isLocal==true || model.inventory == nil || model.busy)
+                Button(tr("Connect Directly")){model.direct()}.keyboardShortcut("d",modifiers:[.command,.shift]).disabled(model.selected == nil || model.active?.isLocal==true)
             }
-            CommandMenu("终端") {
-                Button("查找…"){model.active?.find(.showFindInterface)}.keyboardShortcut("f")
+            CommandMenu(tr("Terminal")) {
+                Button(tr("Find…")){model.active?.find(.showFindInterface)}.keyboardShortcut("f")
                     .disabled(model.active==nil || model.sheet != nil)
-                Button("使用选中文字查找"){model.active?.find(.setSearchString)}.keyboardShortcut("e")
+                Button(tr("Use Selection for Find")){model.active?.find(.setSearchString)}.keyboardShortcut("e")
                     .disabled(model.active==nil || model.sheet != nil)
-                Button("查找下一处"){model.active?.find(.nextMatch)}.keyboardShortcut("g")
+                Button(tr("Find Next")){model.active?.find(.nextMatch)}.keyboardShortcut("g")
                     .disabled(model.active==nil || model.sheet != nil)
-                Button("查找上一处"){model.active?.find(.previousMatch)}.keyboardShortcut("g",modifiers:[.command,.shift])
+                Button(tr("Find Previous")){model.active?.find(.previousMatch)}.keyboardShortcut("g",modifiers:[.command,.shift])
                     .disabled(model.active==nil || model.sheet != nil)
-                Button("关闭查找"){model.active?.find(.hideFindInterface)}.keyboardShortcut("f",modifiers:[.command,.shift])
+                Button(tr("Close Find")){model.active?.find(.hideFindInterface)}.keyboardShortcut("f",modifiers:[.command,.shift])
                     .disabled(model.active==nil || model.sheet != nil)
             }
-            CommandMenu("工作区") {
-                Button("快捷键速查…"){model.sheet = .shortcuts}.keyboardShortcut("/").disabled(model.sheet != nil)
-                Button("刷新会话"){model.refresh()}.keyboardShortcut("r").disabled(model.active != nil || model.selected == nil || model.busy)
-                Button("选择服务器"){model.showServers()}.keyboardShortcut("k")
-                Button("显示或隐藏侧栏"){model.sidebar.toggle()}.keyboardShortcut("s",modifiers:[.command,.control])
-                Button("返回会话"){model.back()}.keyboardShortcut("[")
-                Button(model.active?.isLocal==true ? "关闭本地终端":"断开当前连接"){if let c=model.active {model.close(c)}}.keyboardShortcut("w",modifiers:[.command,.shift]).disabled(model.active==nil)
+            CommandMenu(tr("Workspace")) {
+                Button(tr("Keyboard Shortcuts…")){model.sheet = .shortcuts}.keyboardShortcut("/").disabled(model.sheet != nil)
+                Button(tr("Refresh Sessions")){model.refresh()}.keyboardShortcut("r").disabled(model.active != nil || model.selected == nil || model.busy)
+                Button(tr("Select Server")){model.showServers()}.keyboardShortcut("k")
+                Button(tr("Toggle Sidebar")){model.sidebar.toggle()}.keyboardShortcut("s",modifiers:[.command,.control])
+                Button(tr("Back to Sessions")){model.back()}.keyboardShortcut("[")
+                Button(model.active?.isLocal==true ? tr("Close Local Terminal"):tr("Disconnect Current Session")){if let c=model.active {model.close(c)}}.keyboardShortcut("w",modifiers:[.command,.shift]).disabled(model.active==nil)
                 Divider()
-                Button("上一个终端"){model.navigate(-1)}.keyboardShortcut("[",modifiers:[.command,.shift])
-                Button("下一个终端"){model.navigate(1)}.keyboardShortcut("]",modifiers:[.command,.shift])
+                Button(tr("Previous Terminal")){model.navigate(-1)}.keyboardShortcut("[",modifiers:[.command,.shift])
+                Button(tr("Next Terminal")){model.navigate(1)}.keyboardShortcut("]",modifiers:[.command,.shift])
                 Divider()
-                Button("下一个终端标签"){model.navigate(1)}.keyboardShortcut(.tab,modifiers:.control)
-                Button("上一个终端标签"){model.navigate(-1)}.keyboardShortcut(.tab,modifiers:[.control,.shift])
-                Menu("切换到终端") {
+                Button(tr("Next Terminal Tab")){model.navigate(1)}.keyboardShortcut(.tab,modifiers:.control)
+                Button(tr("Previous Terminal Tab")){model.navigate(-1)}.keyboardShortcut(.tab,modifiers:[.control,.shift])
+                Menu(tr("Switch to Terminal")) {
                     ForEach(1...9,id:\.self) { number in
-                        Button(number==9 ? "最后一个终端":"第 \(number) 个终端"){model.jump(number)}
+                        Button(number==9 ? tr("Last Terminal"):tr("Terminal {0}", number)){model.jump(number)}
                             .keyboardShortcut(KeyEquivalent(Character(String(number))))
                             .disabled(number==9 ? model.consoles.isEmpty:model.consoles.count<number)
                     }
                 }
                 Divider()
-                Button("放大文字"){model.zoom(1)}.keyboardShortcut("=")
-                Button("缩小文字"){model.zoom(-1)}.keyboardShortcut("-")
-                Button("实际大小"){model.fontSize=14}.keyboardShortcut("0")
+                Button(tr("Increase Text Size")){model.zoom(1)}.keyboardShortcut("=")
+                Button(tr("Decrease Text Size")){model.zoom(-1)}.keyboardShortcut("-")
+                Button(tr("Actual Size")){model.fontSize=14}.keyboardShortcut("0")
             }
         }
     }
@@ -87,9 +88,9 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
     func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
         if model?.consoles.contains(where:{$0.item.kind == .plain && !$0.ended}) == true {
             let alert=NSAlert()
-            alert.messageText="退出并关闭临时终端？"
-            alert.informativeText="本地终端和普通 SSH 中的任务可能随之结束。远端持久会话会保留。"
-            alert.addButton(withTitle:"取消");alert.addButton(withTitle:"退出")
+            alert.messageText=tr("Quit and close temporary terminals?")
+            alert.informativeText=tr("Local and direct SSH tasks may stop. Persistent remote sessions will remain.")
+            alert.addButton(withTitle:tr("Cancel"));alert.addButton(withTitle:tr("Quit"))
             if alert.runModal() != .alertSecondButtonReturn {return .terminateCancel}
         }
         return .terminateNow
@@ -141,27 +142,27 @@ struct Root:View {
             }
             VStack(spacing:0) {
                 HStack(spacing:8) {
-                    if !m.sidebar { Tool("sidebar.left","显示侧栏"){m.sidebar=true}.padding(.leading,74) }
+                    if !m.sidebar { Tool("sidebar.left",tr("Show Sidebar")){m.sidebar=true}.padding(.leading,74) }
                     if let c=m.active {
-                        Tool("chevron.left","返回会话  ⌃ Esc"){m.back()}
-                        Button(c.isLocal ? c.host.name:m.selected?.name ?? c.host.name){m.back()}.buttonStyle(.plain).foregroundStyle(chrome.quiet)
+                        Tool("chevron.left",tr("Back to Sessions  ⌃ Esc")){m.back()}
+                        Button(c.isLocal ? tr("This Mac"):m.selected?.name ?? c.host.name){m.back()}.buttonStyle(.plain).foregroundStyle(chrome.quiet)
                         Image(systemName:"chevron.right").font(.caption2).foregroundStyle(.tertiary)
                         Text(verbatim:c.displayName).fontWeight(.medium).help(c.displayName)
                     } else {
                         Image(systemName:"server.rack").foregroundStyle(chrome.quiet)
-                        Text("服务器").foregroundStyle(chrome.quiet)
+                        Text(tr("Servers")).foregroundStyle(chrome.quiet)
                         if let h=m.selected {
                             Image(systemName:"chevron.right").font(.caption2).foregroundStyle(.tertiary)
                             Text(h.custom ? h.name:h.id).fontWeight(.medium)
                         }
                     }
                     Spacer()
-                    Tool("keyboard","快捷键速查  ⌘ /"){m.sheet = .shortcuts}
+                    Tool("keyboard",tr("Keyboard Shortcuts  ⌘ /")){m.sheet = .shortcuts}
                     ThemePicker()
                     if m.active==nil,let h=m.selected {
-                        Tool(m.pinned.contains(h.id) ? "pin.fill":"pin",m.pinned.contains(h.id) ? "取消置顶":"置顶服务器"){m.pin(h)}
-                        Tool("arrow.clockwise","刷新会话"){m.refresh()}.disabled(m.busy)
-                        Tool("pencil","编辑服务器"){m.edit(h)}
+                        Tool(m.pinned.contains(h.id) ? "pin.fill":"pin",m.pinned.contains(h.id) ? tr("Unpin"):tr("Pin Server")){m.pin(h)}
+                        Tool("arrow.clockwise",tr("Refresh Sessions")){m.refresh()}.disabled(m.busy)
+                        Tool("pencil",tr("Edit Server")){m.edit(h)}
                     }
                 }.lineLimit(1).foregroundStyle(chrome.ink).padding(.horizontal,18).frame(height:54)
                 if m.active != nil || m.selected != nil {
@@ -175,10 +176,10 @@ struct Root:View {
                     }.animation(reduced ? nil:.easeOut(duration:0.16),value:m.active?.id)
                 } else {
                     Spacer()
-                    ContentUnavailableView("打开终端",systemImage:"terminal",description:Text("可直接使用本机，或添加服务器进行远程连接。"))
+                    ContentUnavailableView(tr("Open Terminal"),systemImage:"terminal",description:Text(tr("Start a local terminal or add a server to connect remotely.")))
                     HStack {
-                        Button("新建本地终端"){m.openLocal()}.buttonStyle(ActionStyle(primary:true))
-                        Button("添加服务器"){m.sheet = .add}.buttonStyle(ActionStyle())
+                        Button(tr("New Local Terminal")){m.openLocal()}.buttonStyle(ActionStyle(primary:true))
+                        Button(tr("Add Server")){m.sheet = .add}.buttonStyle(ActionStyle())
                     }
                     Spacer()
                 }
@@ -205,13 +206,13 @@ struct Root:View {
                 .foregroundStyle(m.chrome.ink).background(m.chrome.surface)
                 .preferredColorScheme(m.theme.dark ? .dark:.light)
         }
-        .alert(m.closing?.isLocal==true ? "关闭本地终端？":"断开普通 SSH 连接？",isPresented:Binding(get:{m.closing != nil},set:{if !$0 {m.closing=nil}}),presenting:m.closing){ c in
-            Button("取消",role:.cancel){}
-            Button(c.isLocal ? "关闭":"断开",role:.destructive){m.close(c,force:true)}
-        } message:{ c in Text(c.isLocal ? "本机正在运行的任务可能结束，关闭后无法恢复。":"这条连接没有保活，直接断开可能使远端程序退出。") }
-        .alert("移除这台服务器？",isPresented:Binding(get:{m.removal != nil},set:{if !$0 {m.removal=nil}}),presenting:m.removal){ h in
-            Button("取消",role:.cancel){}
-            Button("移除",role:.destructive){m.delete(h)}
-        } message:{_ in Text("只从 Relay 移除，服务器和已打开的连接不受影响。")}
+        .alert(m.closing?.isLocal==true ? tr("Close local terminal?"):tr("Disconnect direct SSH session?"),isPresented:Binding(get:{m.closing != nil},set:{if !$0 {m.closing=nil}}),presenting:m.closing){ c in
+            Button(tr("Cancel"),role:.cancel){}
+            Button(c.isLocal ? tr("Close"):tr("Disconnect"),role:.destructive){m.close(c,force:true)}
+        } message:{ c in Text(c.isLocal ? tr("Local tasks may stop and cannot be resumed once closed."):tr("Disconnecting may end remote programs in this temporary session.")) }
+        .alert(tr("Remove this server?"),isPresented:Binding(get:{m.removal != nil},set:{if !$0 {m.removal=nil}}),presenting:m.removal){ h in
+            Button(tr("Cancel"),role:.cancel){}
+            Button(tr("Remove"),role:.destructive){m.delete(h)}
+        } message:{_ in Text(tr("Only the Relay entry will be removed. The server and open connections are unaffected."))}
     }
 }

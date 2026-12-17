@@ -10,11 +10,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/a895047059/Relay/releases/download/v1.7.12/Relay-1.7.12-arm64.dmg"><img src="../Brand/Download-zh-CN.png" height="46" alt="下载 Mac 版 (DMG)"></a>
+  <a href="https://github.com/a895047059/Relay/releases/download/v1.8.0/Relay-1.8.0-arm64.dmg"><img src="../Brand/Download-zh-CN.png" height="46" alt="下载 Mac 版 (DMG)"></a>
 </p>
 
 <p align="center">
-  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.7.12">v1.7.12</a> · <a href="https://relay.resourse.cn/update/Relay-1.7.12-arm64.dmg">备用下载</a> · <a href="../../LICENSE">MIT</a>
+  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.8.0">v1.8.0</a> · <a href="https://relay.resourse.cn/update/Relay-1.8.0-arm64.dmg">备用下载</a> · <a href="../../LICENSE">MIT</a>
 </p>
 
 https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
@@ -25,9 +25,9 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 
 ## 安装 Relay
 
-**[下载 Mac 版 · DMG](https://github.com/a895047059/Relay/releases/download/v1.7.12/Relay-1.7.12-arm64.dmg)** · [备用下载](https://relay.resourse.cn/update/Relay-1.7.12-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.7.12/Relay-1.7.12-arm64.dmg.sha256)
+**[下载 Mac 版 · DMG](https://github.com/a895047059/Relay/releases/download/v1.8.0/Relay-1.8.0-arm64.dmg)** · [备用下载](https://relay.resourse.cn/update/Relay-1.8.0-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.8.0/Relay-1.8.0-arm64.dmg.sha256)
 
-打开磁盘映像，将 **Relay** 拖入「应用程序」。应用界面和演示视频均为简体中文。
+打开磁盘映像，将 **Relay** 拖入「应用程序」。首次启动默认使用英语。按 **⌘,** 打开设置，在 **Language** 中选择「简体中文」等 10 种语言之一，即时生效，终端保持连接。演示视频为简体中文。
 
 > 应用使用本地签名，未经 Apple 公证，macOS 可能会阻止打开。
 
@@ -35,11 +35,11 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 <summary>核对安装包的 SHA-256 校验值</summary>
 
 ```sh
-shasum -a 256 ~/Downloads/Relay-1.7.12-arm64.dmg
+shasum -a 256 ~/Downloads/Relay-1.8.0-arm64.dmg
 ```
 
 ```text
-cbacc97cab5fdfb13351832497f44d74ce296a44aa5ad00d161e8b1b0d1e708a
+6fd29e1c2b9d377d39fbaa4ec4c53236aae3b08668617bd798d751944fda1664
 ```
 
 </details>

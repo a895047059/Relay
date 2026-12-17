@@ -112,22 +112,22 @@ extension Console {
     func pasteLocalPath() {
         if pasteAttachment(.general,preferImage:true) {return}
         guard let urls=TerminalClipboard.localFiles(NSPasteboard.general.string(forType:.string) ?? "") else {
-            info="请复制本机文件的完整路径，每行一个。";return
+            info=tr("Copy full local file paths, one per line.");return
         }
         receive(.files(urls),confirm:true)
     }
     func receive(_ payload:PastePayload,confirm:Bool=false,draft:DraftFiles?=nil) {
-        guard connected,!ended else {info="连接就绪后再粘贴文件。";return}
+        guard connected,!ended else {info=tr("Wait for the connection before pasting files.");return}
         guard !sending else {NSSound.beep();return}
         if isLocal {insertLocal(payload,draft:draft);return}
         if case let .files(files)=payload,confirm || files.contains(where:{ $0.hasDirectoryPath || (try? $0.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) != false }) {
             guard let w=terminal.window else {return}
             let alert=NSAlert()
-            alert.messageText="上传到「"+host.name+"」？"
+            alert.messageText=tr("Upload to “{0}”?", host.name)
             let summary=files.prefix(3).map(\.lastPathComponent).joined(separator:"、")
-            alert.informativeText=summary+(files.count>3 ? " 等 \(files.count) 项":"")+"。文件夹将包含其中的隐藏文件。"
-            alert.addButton(withTitle:"取消")
-            alert.addButton(withTitle:"上传")
+            alert.informativeText=summary+(files.count>3 ? tr(" ({0} items total)", files.count):"")+tr(". Folders include hidden files.")
+            alert.addButton(withTitle:tr("Cancel"))
+            alert.addButton(withTitle:tr("Upload"))
             alert.beginSheetModal(for:w){ [weak self] response in
                 guard response == .alertSecondButtonReturn,let self,!self.ended else {return}
                 if draft==nil {self.focus()}
@@ -157,11 +157,11 @@ extension Console {
                    terminal.window?.firstResponder===terminal,terminal.window?.attachedSheet==nil,
                    !frameSelected,!terminal.hasMarkedText() {
                     insertPaths()
-                } else {info="上传完成，等待插入路径"}
+                } else {info=tr("Uploaded. Waiting to insert paths.")}
             } catch {
                 self?.uploadMeter.finish(success:false)
                 self?.sending=false
-                self?.info=(error as? RemoteFailure)?.message ?? "无法上传，请检查文件与读取权限。"
+                self?.info=(error as? RemoteFailure)?.message ?? tr("Upload failed. Check files and read permissions.")
             }
         }
     }

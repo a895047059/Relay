@@ -10,11 +10,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/a895047059/Relay/releases/download/v1.7.12/Relay-1.7.12-arm64.dmg"><img src="../Brand/Download-ko.png" height="46" alt="Mac용 다운로드 (DMG)"></a>
+  <a href="https://github.com/a895047059/Relay/releases/download/v1.8.0/Relay-1.8.0-arm64.dmg"><img src="../Brand/Download-ko.png" height="46" alt="Mac용 다운로드 (DMG)"></a>
 </p>
 
 <p align="center">
-  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.7.12">v1.7.12</a> · <a href="https://relay.resourse.cn/update/Relay-1.7.12-arm64.dmg">대체 다운로드</a> · <a href="../../LICENSE">MIT</a>
+  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.8.0">v1.8.0</a> · <a href="https://relay.resourse.cn/update/Relay-1.8.0-arm64.dmg">대체 다운로드</a> · <a href="../../LICENSE">MIT</a>
 </p>
 
 https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
@@ -25,9 +25,9 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 
 ## Relay 설치
 
-**[Mac용 다운로드 · DMG](https://github.com/a895047059/Relay/releases/download/v1.7.12/Relay-1.7.12-arm64.dmg)** · [대체 다운로드](https://relay.resourse.cn/update/Relay-1.7.12-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.7.12/Relay-1.7.12-arm64.dmg.sha256)
+**[Mac용 다운로드 · DMG](https://github.com/a895047059/Relay/releases/download/v1.8.0/Relay-1.8.0-arm64.dmg)** · [대체 다운로드](https://relay.resourse.cn/update/Relay-1.8.0-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.8.0/Relay-1.8.0-arm64.dmg.sha256)
 
-디스크 이미지를 열고 **Relay**를 응용 프로그램 폴더로 드래그하세요. 앱과 데모는 중국어 간체로 제공됩니다.
+디스크 이미지를 열고 **Relay**를 응용 프로그램 폴더로 드래그하세요. 기본 언어는 영어입니다. **⌘,** 로 설정을 열고 **Language** 에서 한국어 등 10개 언어 중 하나를 선택하세요. 터미널 연결은 유지됩니다. 데모는 중국어 간체로 제공됩니다.
 
 > 이 앱은 로컬에서 서명했으며 Apple 공증을 받지 않았습니다. macOS에서 실행을 차단할 수 있습니다.
 
@@ -35,11 +35,11 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 <summary>다운로드한 파일의 SHA-256 해시 확인</summary>
 
 ```sh
-shasum -a 256 ~/Downloads/Relay-1.7.12-arm64.dmg
+shasum -a 256 ~/Downloads/Relay-1.8.0-arm64.dmg
 ```
 
 ```text
-cbacc97cab5fdfb13351832497f44d74ce296a44aa5ad00d161e8b1b0d1e708a
+6fd29e1c2b9d377d39fbaa4ec4c53236aae3b08668617bd798d751944fda1664
 ```
 
 </details>

@@ -12,19 +12,19 @@ enum LoginStore {
     static let service=CredentialRequest.service
     static func insert(_ password:String,for host:Host,unlock:Bool=false) throws -> String {
         guard !password.isEmpty,!password.contains("\n"),!password.contains("\r"),!password.contains("\0") else {
-            throw RemoteFailure("密码不能为空或包含换行。")
+            throw RemoteFailure(tr("Enter a nonempty password without line breaks."))
         }
         let id=(unlock ? "unlock-":"")+UUID().uuidString
-        let label=(unlock ? "Relay · 远端钥匙串 · ":"Relay · ")+host.endpoint
+        let label=(unlock ? tr("Relay · Remote Keychain · "):"Relay · ")+host.endpoint
         guard CredentialRequest(action:.insert,account:id,label:label,secret:Data(password.utf8)).send() != nil else {
-            throw RemoteFailure("无法保存到登录钥匙串，请检查钥匙串是否已解锁。")
+            throw RemoteFailure(tr("Could not save to the login keychain. Check that it is unlocked."))
         }
         return id
     }
     static func erase(_ id:String?) throws {
         guard let id else {return}
         guard CredentialRequest(action:.erase,account:id).send() != nil else {
-            throw RemoteFailure("未能移除旧密码，请检查钥匙串权限。")
+            throw RemoteFailure(tr("Could not remove the old password. Check Keychain permissions."))
         }
     }
     static func password(_ id:String) -> Data? {
@@ -62,9 +62,9 @@ enum LoginStore {
             let app=NSApplication.shared
             app.setActivationPolicy(.accessory);app.activate(ignoringOtherApps:true)
             let panel=NSAlert()
-            panel.messageText="确认这台服务器的身份"
+            panel.messageText=tr("Verify this server’s identity")
             panel.informativeText=prompt
-            panel.addButton(withTitle:"取消");panel.addButton(withTitle:"信任并连接")
+            panel.addButton(withTitle:tr("Cancel"));panel.addButton(withTitle:tr("Trust and Connect"))
             guard panel.runModal() == .alertSecondButtonReturn else {exit(1)}
             print("yes");exit(0)
         }
@@ -101,30 +101,30 @@ extension Host {
         var h=self
         h.name=name.trimmingCharacters(in:.whitespacesAndNewlines)
         if h.name.isEmpty {h.name=custom ? address:id}
-        guard h.valid else {throw RemoteFailure("请检查地址、用户名及端口。")}
+        guard h.valid else {throw RemoteFailure(tr("Check the address, username and port."))}
         if method == .key,let path=identity,!path.isEmpty,
            (!FileManager.default.isReadableFile(atPath:path) || path.hasSuffix(".pub")) {
-            throw RemoteFailure("请选择可读取的私钥文件，公钥不能单独用于登录。")
+            throw RemoteFailure(tr("Choose a readable private key. A public key alone cannot sign you in."))
         }
         let old=previous?.secretID
         let keep=method == .password && !removePassword && password.isEmpty && old != nil
         if keep,let previous,!sameDestination(as:previous) {
-            throw RemoteFailure("登录目标已改变，请重新输入密码或移除原密码。")
+            throw RemoteFailure(tr("The destination changed. Enter the password again or remove the saved password."))
         }
         h.secretID=keep ? old:nil
         let prior=previous?.unlockID
         h.unlockID=nil;h.reuseLoginForUnlock=nil
         let choice=unlock ?? UnlockChoice(previous)
         if choice.enabled {
-            guard !h.address.isEmpty,!h.user.isEmpty else {throw RemoteFailure("自动解锁需要填写远端 Mac 的主机地址和用户名。")}
+            guard !h.address.isEmpty,!h.user.isEmpty else {throw RemoteFailure(tr("Automatic unlock requires the remote Mac’s address and username."))}
             if choice.reuse {
                 guard method == .password && (keep || !password.isEmpty) else {
-                    throw RemoteFailure("请先保存 SSH 登录密码，或单独填写钥匙串密码。")
+                    throw RemoteFailure(tr("Save the SSH password first or enter a separate keychain password."))
                 }
                 h.reuseLoginForUnlock=true
             } else if choice.password.isEmpty {
                 guard let previous,let prior,sameDestination(as:previous) else {
-                    throw RemoteFailure("请填写这台 Mac 的登录钥匙串密码。")
+                    throw RemoteFailure(tr("Enter this Mac’s login keychain password."))
                 }
                 h.unlockID=prior
             }

@@ -10,11 +10,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/a895047059/Relay/releases/download/v1.7.12/Relay-1.7.12-arm64.dmg"><img src="../Brand/Download-de.png" height="46" alt="Für Mac laden (DMG)"></a>
+  <a href="https://github.com/a895047059/Relay/releases/download/v1.8.0/Relay-1.8.0-arm64.dmg"><img src="../Brand/Download-de.png" height="46" alt="Für Mac laden (DMG)"></a>
 </p>
 
 <p align="center">
-  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.7.12">v1.7.12</a> · <a href="https://relay.resourse.cn/update/Relay-1.7.12-arm64.dmg">Alternativer Download</a> · <a href="../../LICENSE">MIT</a>
+  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.8.0">v1.8.0</a> · <a href="https://relay.resourse.cn/update/Relay-1.8.0-arm64.dmg">Alternativer Download</a> · <a href="../../LICENSE">MIT</a>
 </p>
 
 https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
@@ -25,9 +25,9 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 
 ## Relay installieren
 
-**[Für Mac laden · DMG](https://github.com/a895047059/Relay/releases/download/v1.7.12/Relay-1.7.12-arm64.dmg)** · [Alternativer Download](https://relay.resourse.cn/update/Relay-1.7.12-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.7.12/Relay-1.7.12-arm64.dmg.sha256)
+**[Für Mac laden · DMG](https://github.com/a895047059/Relay/releases/download/v1.8.0/Relay-1.8.0-arm64.dmg)** · [Alternativer Download](https://relay.resourse.cn/update/Relay-1.8.0-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.8.0/Relay-1.8.0-arm64.dmg.sha256)
 
-Öffne das Image und ziehe **Relay** in den Ordner **Programme**. Die Oberfläche und die Demo sind auf vereinfachtem Chinesisch.
+Öffne das Image und ziehe **Relay** in den Ordner **Programme**. Relay startet auf Englisch. Unter **⌘,** → **Language** kannst du zwischen zehn Sprachen wechseln, ohne deine Terminals zu schließen. Die Demo ist auf vereinfachtem Chinesisch.
 
 > Die App ist lokal signiert und wurde von Apple nicht notarisiert. macOS kann das Öffnen blockieren.
 
@@ -35,11 +35,11 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 <summary>SHA-256-Prüfsumme des Downloads vergleichen</summary>
 
 ```sh
-shasum -a 256 ~/Downloads/Relay-1.7.12-arm64.dmg
+shasum -a 256 ~/Downloads/Relay-1.8.0-arm64.dmg
 ```
 
 ```text
-cbacc97cab5fdfb13351832497f44d74ce296a44aa5ad00d161e8b1b0d1e708a
+6fd29e1c2b9d377d39fbaa4ec4c53236aae3b08668617bd798d751944fda1664
 ```
 
 </details>

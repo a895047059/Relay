@@ -12,9 +12,9 @@ enum UpdateMode:String,CaseIterable {
     }
     var explanation:String {
         switch self {
-        case .automatic:return "每天检查并在后台下载，退出 Relay 时安装。"
-        case .notify:return "每天检查，发现新版本时提醒你安装。"
-        case .manual:return "仅在点击“检查更新”时连接更新服务器。"
+        case .automatic:return tr("Check daily and download in the background. Install when Relay quits.")
+        case .notify:return tr("Check daily and notify me when an update is available.")
+        case .manual:return tr("Contact the update server only when I click “Check for Updates”.")
         }
     }
 }
@@ -29,7 +29,7 @@ enum UpdateMode:String,CaseIterable {
 
     static var version:String {
         let bundle=Bundle.main
-        let release=bundle.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "开发版"
+        let release=bundle.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? tr("Development build")
         let build=bundle.object(forInfoDictionaryKey:"CFBundleVersion") as? String
         return "Relay "+release+(build.map{" ("+$0+")"} ?? "")
     }
@@ -67,17 +67,17 @@ struct UpdatePreferences:View {
     var body:some View {
         VStack(alignment:.leading,spacing:9) {
             HStack {
-                Text("软件更新").fontWeight(.medium)
+                Text(tr("Software Update")).fontWeight(.medium)
                 Spacer()
-                Button("检查更新…"){
+                Button(tr("Check for Updates…")){
                     dismiss()
                     DispatchQueue.main.async {updates.check()}
                 }.disabled(!updates.ready)
             }
-            Picker("更新方式",selection:Binding(get:{updates.mode},set:{updates.setMode($0)})) {
-                ForEach(UpdateMode.allCases,id:\.self) {mode in Text(mode.rawValue).tag(mode)}
-            }.labelsHidden().pickerStyle(.segmented)
-            Text(updates.mode.explanation+" 更新后自动接回 ZMX 和 tmux 会话，本地终端和普通 SSH 需重新打开。").font(.callout).foregroundStyle(chrome.quiet).fixedSize(horizontal:false,vertical:true)
+            Picker(tr("Update mode"),selection:Binding(get:{updates.mode},set:{updates.setMode($0)})) {
+                ForEach(UpdateMode.allCases,id:\.self) {mode in Text(mode.localizedName).tag(mode)}
+            }.labelsHidden().pickerStyle(.menu)
+            Text(updates.mode.explanation+tr(" Relay reconnects ZMX and tmux sessions after updates. Reopen local terminals and direct SSH connections manually.")).font(.callout).foregroundStyle(chrome.quiet).fixedSize(horizontal:false,vertical:true)
         }
     }
 }

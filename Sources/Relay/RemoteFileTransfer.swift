@@ -65,7 +65,7 @@ final class RemoteFileTransfer: @unchecked Sendable {
         !name.unicodeScalars.contains {CharacterSet.controlCharacters.contains($0) || (0x202a...0x202e).contains($0.value)}
     }
     static func finish(_ file:URL, in directory:URL, name:String) throws -> URL {
-        guard safeName(name) else {throw RemoteFailure("文件名无法在本机保存。")}
+        guard safeName(name) else {throw RemoteFailure(tr("This filename cannot be saved on this Mac."))}
         let ext=(name as NSString).pathExtension
         let base=(name as NSString).deletingPathExtension
         for i in 1...10000 {
@@ -74,20 +74,20 @@ final class RemoteFileTransfer: @unchecked Sendable {
             if renamex_np(file.path,url.path,UInt32(RENAME_EXCL))==0 {return url}
             if errno != EEXIST {break}
         }
-        throw RemoteFailure("保存失败，请检查文件名和下载目录权限。")
+        throw RemoteFailure(tr("Could not save. Check the filename and download folder permissions."))
     }
 
     private func createOutput(_ destination:URL?) throws -> (URL,FileHandle) {
         let dir=try destination ?? FileManager.default.url(for:.downloadsDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
         let temp=dir.appendingPathComponent(".relay-"+UUID().uuidString+".part",isDirectory:false)
         let fd=open(temp.path,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0o600)
-        guard fd>=0 else {throw RemoteFailure("无法写入本机下载目录。")}
+        guard fd>=0 else {throw RemoteFailure(tr("Cannot write to the local download folder."))}
         return (temp,FileHandle(fileDescriptor:fd,closeOnDealloc:true))
     }
     private func commit(_ output:FileHandle,_ scratch:URL,name:String) throws -> FileResult {
         let stamp="0081;"+String(Int(Date().timeIntervalSince1970),radix:16)+";Relay;"+UUID().uuidString
         guard stamp.withCString({fsetxattr(output.fileDescriptor,"com.apple.quarantine",$0,stamp.utf8.count,0,0)})==0
-            else {throw RemoteFailure("无法为下载文件设置系统安全标记。")}
+            else {throw RemoteFailure(tr("Could not apply the system security flag to this download."))}
         try output.close()
         return try lock.withLock {
             guard !cancelled else {throw CancellationError()}
@@ -96,7 +96,7 @@ final class RemoteFileTransfer: @unchecked Sendable {
                 guard promised.isFileURL,Self.safeName(promised.lastPathComponent),
                       promised.deletingLastPathComponent().path==scratch.deletingLastPathComponent().path,
                       renamex_np(scratch.path,promised.path,UInt32(RENAME_EXCL))==0 else {
-                    throw RemoteFailure("无法保存到拖放位置，请确认目标可写且没有同名文件。")
+                    throw RemoteFailure(tr("Cannot save here. Check write access and filename conflicts."))
                 }
                 result=promised
             } else {result=try Self.finish(scratch,in:scratch.deletingLastPathComponent(),name:name)}
@@ -106,13 +106,13 @@ final class RemoteFileTransfer: @unchecked Sendable {
     }
     private func savePreview(_ ref:PreviewReference,lease:PreviewLease,query:FileQuery,destination:URL?) throws -> FileResult {
         guard let dest=destination,ref.temporary,ref.url==lease.url,ref.valid(),dest.standardizedFileURL.path != PreviewCache.directory.path else {
-            throw RemoteFailure("预览文件已变化，请重新打开。")
+            throw RemoteFailure(tr("Preview file changed. Reopen it."))
         }
         let name=(query.path as NSString).lastPathComponent
-        guard Self.safeName(name) else {throw RemoteFailure("无法在本机保存此文件名。")}
+        guard Self.safeName(name) else {throw RemoteFailure(tr("This filename cannot be saved on this Mac."))}
         var src=stat(),dst=stat()
         guard fstat(lease.handle.fileDescriptor,&src)==0,stat(dest.path,&dst)==0 else {
-            throw RemoteFailure("无法访问下载目录，请更改保存位置。")
+            throw RemoteFailure(tr("Cannot access the download folder. Choose another location."))
         }
         if src.st_dev==dst.st_dev {
             return try lock.withLock {
@@ -122,7 +122,7 @@ final class RemoteFileTransfer: @unchecked Sendable {
                     guard promised.isFileURL,Self.safeName(promised.lastPathComponent),
                           promised.deletingLastPathComponent().path==dest.path,
                           renamex_np(lease.url.path,promised.path,UInt32(RENAME_EXCL))==0 else {
-                        throw RemoteFailure("无法保存到拖放位置，请检查同名文件和目录权限。")
+                        throw RemoteFailure(tr("Cannot save here. Check filename conflicts and folder permissions."))
                     }
                     result=promised
                 } else {result=try Self.finish(lease.url,in:dest,name:name)}
@@ -138,7 +138,7 @@ final class RemoteFileTransfer: @unchecked Sendable {
             if lock.withLock({cancelled}) {throw CancellationError()}
             try output.write(contentsOf:chunk);count+=Int64(chunk.count)
         }
-        guard count==ref.size,ref.valid() else {throw RemoteFailure("文件已变化，请重新预览。")}
+        guard count==ref.size,ref.valid() else {throw RemoteFailure(tr("File changed. Preview it again."))}
         let result=try commit(output,scratch,name:name)
         try? FileManager.default.removeItem(at:lease.url)
         if case let .saved(url)=result {return .moved(url,ref.version)}
@@ -164,7 +164,7 @@ final class RemoteFileTransfer: @unchecked Sendable {
 
     private func read(_ query:FileQuery,host:Host,destination:URL?,known:PreviewReference?,pin:PreviewLease?,progress:(Int64,Int64?)->Void) throws -> FileResult {
         let fm=FileManager.default, pipe=Pipe()
-        let failed=RemoteFailure("读取中断，请检查 SSH 连接、远端 Python 3 和文件权限。")
+        let failed=RemoteFailure(tr("Read interrupted. Check SSH, remote Python 3 and file permissions."))
         process.executableURL=URL(fileURLWithPath:"/usr/bin/ssh")
         process.arguments=host.batchOptions + SSH.options + host.arguments + [try query.command()]
         var env=ProcessInfo.processInfo.environment
@@ -206,9 +206,9 @@ final class RemoteFileTransfer: @unchecked Sendable {
                 part=part[(split+1)...]
                 guard let h=try? JSONDecoder().decode(FileHeader.self,from:head) else {throw failed}
                 if let error=h.error {
-                    throw RemoteFailure(["missing":"找不到这个文件或目录。","denied":"无权读取此项目。",
-                        "large":"文件超过 32 MB，请下载后查看。","cwd":"未获取当前目录，请输入完整路径。",
-                        "unsupported":"请选择普通文件或文件夹，暂不跟随符号链接。"][error] ?? failed.message)
+                    throw RemoteFailure(["missing":tr("File or folder not found."),"denied":tr("You do not have permission to read this item."),
+                        "large":tr("File exceeds 32 MB. Download to view."),"cwd":tr("Current folder unavailable. Enter a full path."),
+                        "unsupported":tr("Select a regular file or folder. Symbolic links are not followed.")][error] ?? failed.message)
                 }
                 header=h
                 if let token=h.reuse {

@@ -64,7 +64,7 @@ struct TransferRow:Identifiable,Equatable {
             case .success(let files):
                 urls=files;directory=dest;show(0)
             case .failure:
-                loading=false;error="无法读取此目录，请另选位置。"
+                loading=false;error=tr("Cannot read this folder. Choose another location.")
             }
         }
     }
@@ -81,7 +81,7 @@ struct TransferRow:Identifiable,Equatable {
         let p=NSOpenPanel()
         p.canChooseFiles=false;p.canChooseDirectories=true;p.canCreateDirectories=true
         p.allowsMultipleSelection=false;p.directoryURL=start
-        p.prompt=save ? "设为默认目录":"打开"
+        p.prompt=save ? tr("Set as Default Folder"):tr("Open")
         p.begin { result in
             if result == .OK,let url=p.url {
                 if save {self.remember(url)}

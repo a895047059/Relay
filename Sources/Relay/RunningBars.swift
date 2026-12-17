@@ -24,12 +24,12 @@ struct RunningBars:View {
 }
 
 enum SessionIdle {
-    static func label(_ elapsed:TimeInterval)->String {
+    static func label(_ elapsed:TimeInterval, language:RelayLanguage = .simplified)->String {
         let minutes=Int(max(0,elapsed)/60)
-        if minutes==0 {return "刚刚操作"}
+        if minutes==0 {return language.text("Just now")}
         let hours=minutes/60
-        if hours>=24 {return "未操作 \(hours/24) 天"}
-        if hours>0 {return "未操作 \(hours) 小时"+(minutes%60==0 ? "":" \(minutes%60) 分")}
-        return "未操作 \(minutes) 分钟"
+        if hours>=24 {return language.text("Idle {0}d", [hours/24])}
+        if hours>0 {return language.text("Idle {0}h", [hours])+(minutes%60==0 ? "":language.text(" {0}m", [minutes%60]))}
+        return language.text("Idle {0}m", [minutes])
     }
 }

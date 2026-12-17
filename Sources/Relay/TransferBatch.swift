@@ -30,15 +30,15 @@ enum TransferBatch {
               let width=properties[kCGImagePropertyPixelWidth] as? Int,
               let height=properties[kCGImagePropertyPixelHeight] as? Int,
               width>0,height>0,width<=64_000_000/height else {
-            throw RemoteFailure("图片过大或无法读取，请改用原文件。")
+            throw RemoteFailure(tr("Image too large or unreadable. Use the original file."))
         }
         if alreadyPNG && CGImageSourceGetType(src) as String? == UTType.png.identifier {return data}
         let output=NSMutableData()
         guard let image=CGImageSourceCreateImageAtIndex(src,0,nil),
               let writer=CGImageDestinationCreateWithData(output,UTType.png.identifier as CFString,1,nil)
-        else {throw RemoteFailure("无法读取图片。")}
+        else {throw RemoteFailure(tr("Cannot read image."))}
         CGImageDestinationAddImage(writer,image,nil)
-        guard CGImageDestinationFinalize(writer) else {throw RemoteFailure("无法转换图片。")}
+        guard CGImageDestinationFinalize(writer) else {throw RemoteFailure(tr("Cannot convert image."))}
         return output as Data
     }
 
@@ -52,25 +52,25 @@ enum TransferBatch {
         mutating func copy(_ url:URL,to dest:URL) throws {
             try Task.checkCancellation()
             items+=1
-            guard items<=10000 else {throw RemoteFailure("文件过多，请先压缩再上传。")}
+            guard items<=10000 else {throw RemoteFailure(tr("Too many files. Compress them first."))}
             let attrs=try fm.attributesOfItem(atPath:url.path)
             switch attrs[.type] as? FileAttributeType {
             case .typeDirectory:
-                guard allowFolders else {throw RemoteFailure("请确认后再上传文件夹。")}
+                guard allowFolders else {throw RemoteFailure(tr("Confirm before uploading folders."))}
                 try fm.createDirectory(at:dest,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
                 for file in try fm.contentsOfDirectory(at:url,includingPropertiesForKeys:nil) {
                     try copy(file,to:dest.appendingPathComponent(file.lastPathComponent))
                 }
             case .typeRegular:
                 guard let length=(attrs[.size] as? NSNumber)?.int64Value,length>=0,length<=limit-size else {
-                    throw RemoteFailure("本次粘贴超过 100 MB，请分批上传。")
+                    throw RemoteFailure(tr("Paste exceeds 100 MB. Split it into smaller batches."))
                 }
                 size+=length
                 try fm.copyItem(at:url,to:dest)
                 let actual=try fm.attributesOfItem(atPath:dest.path)
                 guard actual[.type] as? FileAttributeType == .typeRegular,
-                      (actual[.size] as? NSNumber)?.int64Value==length else {throw RemoteFailure("文件已变化，请重新复制。")}
-            default:throw RemoteFailure("请直接选择原文件，不支持符号链接或特殊文件。")
+                      (actual[.size] as? NSNumber)?.int64Value==length else {throw RemoteFailure(tr("File changed. Copy it again."))}
+            default:throw RemoteFailure(tr("Select the original file. Links and special files are unsupported."))
             }
         }
     }
@@ -82,20 +82,20 @@ enum TransferBatch {
         let marker:String
         func paths(_ response:String) throws -> [String] {
             guard let line=response.split(whereSeparator:{$0.isNewline}).last,line.hasPrefix(marker) else {
-                throw RemoteFailure("未收到上传结果，请检查远端目录。")
+                throw RemoteFailure(tr("No upload result. Check the remote folder."))
             }
             let path=String(line.dropFirst(marker.count))
             guard path.hasPrefix("/"),path.hasSuffix("/"+marker),
                   path.unicodeScalars.allSatisfy({CharacterSet.alphanumerics.union(.init(charactersIn:"/._-")).contains($0)}),
                   !path.split(separator:"/").contains("..") else {
-                throw RemoteFailure("远端路径包含特殊字符，未插入终端。")
+                throw RemoteFailure(tr("Remote path contains special characters and was not inserted."))
             }
             return names.map {path+"/"+$0}
         }
     }
 
     static func prepare(_ payload:PastePayload,at temp:URL,allowFolders:Bool=false) throws -> Prepared {
-        guard (1...50).contains(payload.count) else {throw RemoteFailure("每次可粘贴 1 至 50 个文件或文件夹。")}
+        guard (1...50).contains(payload.count) else {throw RemoteFailure(tr("Paste 1 to 50 files or folders at a time."))}
         let fm=FileManager.default
         let files=temp.appendingPathComponent("files")
         try fm.createDirectory(at:files,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
@@ -103,7 +103,7 @@ enum TransferBatch {
         switch payload {
         case .image(let data,let png):
             let image=try pngData(data,alreadyPNG:png)
-            guard image.count<=limit else {throw RemoteFailure("图片超过 100 MB。")}
+            guard image.count<=limit else {throw RemoteFailure(tr("Image exceeds 100 MB."))}
             names=["screenshot.png"]
             try image.write(to:files.appendingPathComponent(names[0]))
         case .files(let urls):
@@ -113,7 +113,7 @@ enum TransferBatch {
             for (index,url) in urls.enumerated() {
                 guard url.isFileURL,!blocked.contains(url.resolvingSymlinksInPath().standardizedFileURL.path),
                       !temp.path.hasPrefix(url.resolvingSymlinksInPath().standardizedFileURL.path+"/") else {
-                    throw RemoteFailure("请选择需要的具体文件或子文件夹。")
+                    throw RemoteFailure(tr("Select specific files or subfolders."))
                 }
                 let base=name(url.lastPathComponent)
                 var filename=base
@@ -132,7 +132,7 @@ enum TransferBatch {
             p.arguments=["-cf",input.path,"-C",files.path,"--"]+names
             p.standardError=FileHandle.nullDevice
             try p.run();p.waitUntilExit()
-            guard p.terminationStatus==0 else {throw RemoteFailure("无法打包文件，请检查读取权限。")}
+            guard p.terminationStatus==0 else {throw RemoteFailure(tr("Cannot archive files. Check read permissions."))}
         }
         let length=try input.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? -1
         let marker="relay-"+UUID().uuidString.lowercased()

@@ -26,24 +26,24 @@ struct Overview:View {
                 }
                 HStack(spacing:10) {
                     if m.inventory != nil {
-                        Button{m.sheet = .create} label:{ Label("新建会话",systemImage:"plus") }.buttonStyle(ActionStyle(primary:true)).disabled(m.busy)
+                        Button{m.sheet = .create} label:{ Label(tr("New Session"),systemImage:"plus") }.buttonStyle(ActionStyle(primary:true)).disabled(m.busy)
                     } else if !m.busy {
-                        Button {m.refresh()}label:{ Label("读取会话",systemImage:"arrow.clockwise") }.buttonStyle(ActionStyle(primary:true))
+                        Button {m.refresh()}label:{ Label(tr("Load Sessions"),systemImage:"arrow.clockwise") }.buttonStyle(ActionStyle(primary:true))
                     }
-                    Button {m.direct()}label:{ Label("直接连接",systemImage:"terminal") }.buttonStyle(ActionStyle())
+                    Button {m.direct()}label:{ Label(tr("Connect Directly"),systemImage:"terminal") }.buttonStyle(ActionStyle())
                 }.padding(.top,18)
                 HStack {
-                    Text("远程会话").font(.system(size:16,weight:.semibold))
+                    Text(tr("Remote Sessions")).font(.system(size:16,weight:.semibold))
                     if let list=m.inventory { Text(String(list.entries.count)).font(.system(size:13)).foregroundStyle(chrome.quiet) }
                     Spacer()
                     if !m.busy,m.inventory != nil,!m.problem.isEmpty {
-                        Button("刷新失败，重试"){m.refresh()}.buttonStyle(.plain)
+                        Button(tr("Refresh failed. Try again.")){m.refresh()}.buttonStyle(.plain)
                             .foregroundStyle(.orange).help(m.problem)
                     }
                     if m.busy { ProgressView().controlSize(.small) }
-                    Picker("视图",selection:$cards) {
-                        Image(systemName:"square.grid.2x2").accessibilityLabel("卡片").tag(true)
-                        Image(systemName:"list.bullet").accessibilityLabel("列表").tag(false)
+                    Picker(tr("View"),selection:$cards) {
+                        Image(systemName:"square.grid.2x2").accessibilityLabel(tr("Cards")).tag(true)
+                        Image(systemName:"list.bullet").accessibilityLabel(tr("List")).tag(false)
                     }.pickerStyle(.segmented).labelsHidden().frame(width:84)
                 }.padding(.top,28).padding(.bottom,12)
                 if !cards {Divider()}
@@ -58,13 +58,13 @@ struct Overview:View {
                         }
                     }
                 } else {
-                    let message = m.busy ? "正在读取会话…":(!m.problem.isEmpty ? m.problem:m.inventory == nil ? "读取会话，或直接登录服务器。":"还没有持久会话。新建后，关掉窗口也可以再接回来。")
+                    let message = m.busy ? tr("Loading sessions…"):(!m.problem.isEmpty ? m.problem:m.inventory == nil ? tr("Load sessions or sign in to the server directly."):tr("No persistent sessions yet. Create one to resume work after closing the window."))
                     Text(message).foregroundStyle(chrome.quiet).padding(.vertical,28).fixedSize(horizontal:false,vertical:true)
                 }
                 if m.inventory != nil {
                     HStack(alignment:.top,spacing:7) {
                         Image(systemName:"info.circle")
-                        Text("持久会话断开后仍留在服务器上。直接连接适合临时操作。").fixedSize(horizontal:false,vertical:true)
+                        Text(tr("Persistent sessions stay on the server after disconnection. Use a direct connection for quick tasks.")).fixedSize(horizontal:false,vertical:true)
                     }.font(.system(size:12)).foregroundStyle(chrome.quiet).padding(.top,20)
                 }
             }.foregroundStyle(chrome.ink).frame(maxWidth:1350,alignment:.leading).padding(.horizontal,32).padding(.top,20).padding(.bottom,42).frame(maxWidth:.infinity)
@@ -92,11 +92,11 @@ private struct SessionRow:View {
                 if !entry.instance.isEmpty || entry.kind == .tmux || opened {
                     HStack(spacing:6) {
                         Circle().fill(opened || entry.connected ? chrome.jade:chrome.quiet.opacity(0.5)).frame(width:6,height:6)
-                        Text(opened ? "本机打开中":entry.connected ? "已有连接":"已分离")
+                        Text(opened ? tr("Open here"):entry.connected ? tr("Attached"):tr("Detached"))
                     }.font(.caption).foregroundStyle(chrome.quiet)
                 }
                 HStack(spacing:5) {
-                    Text(opened ? "切换":entry.connected ? "接入":"打开")
+                    Text(opened ? tr("Switch"):entry.connected ? tr("Attach"):tr("Open"))
                     Image(systemName:"arrow.up.right").font(.system(size:11,weight:.medium))
                 }.frame(width:68,height:29).background(hover ? chrome.brand.opacity(0.085):chrome.fog,in:RoundedRectangle(cornerRadius:8))
                     .foregroundStyle(hover ? chrome.brand:chrome.ink)
@@ -117,35 +117,35 @@ struct ConsoleScreen:View {
                 Text(c.connectionLabel).foregroundStyle(chrome.quiet)
                 if !c.info.isEmpty {
                     Text(c.info).foregroundStyle(chrome.quiet).lineLimit(1).truncationMode(.middle).help(c.info)
-                    if c.pendingPaths != nil && !c.ended {Button("插入路径"){c.insertPaths()}.fixedSize()}
-                    Tool("xmark","收起提示"){c.info="";c.pendingPaths=nil}
+                    if c.pendingPaths != nil && !c.ended {Button(tr("Insert Path")){c.insertPaths()}.fixedSize()}
+                    Tool("xmark",tr("Dismiss")){c.info="";c.pendingPaths=nil}
                 } else if !c.subtitle.isEmpty {
                     Text(verbatim:c.subtitle).foregroundStyle(chrome.quiet).lineLimit(1).truncationMode(.middle)
                 }
                 Spacer(minLength:5)
                 Button {c.frameFocus()} label:{
-                    Text(c.frameSelected ? "Esc 返回会话":"选中边框").font(.system(size:12,weight:.medium))
+                    Text(c.frameSelected ? tr("Esc to return"):tr("Select border")).font(.system(size:12,weight:.medium))
                 }.buttonStyle(.plain).foregroundStyle(c.frameSelected ? chrome.brand:chrome.quiet)
-                    .help("按 ⌃ Esc 直接返回，或先点边框再按 Esc。直接打字可继续输入。")
+                    .help(tr("Press ⌃ Esc to go back, or click the border and press Esc. Type to continue."))
                 if c.ended || c.waiting && c.item.kind != .plain {
-                    Button(c.isLocal ? "重新打开":"重新连接"){m.reconnect(c)}.buttonStyle(.borderedProminent)
+                    Button(c.isLocal ? tr("Reopen"):tr("Reconnect")){m.reconnect(c)}.buttonStyle(.borderedProminent)
                 } else {
-                    Button{c.answer()}label:{Label(c.question ? "等待回复":"查看提问",systemImage:c.question ? "questionmark.bubble.fill":"questionmark.bubble")}
+                    Button{c.answer()}label:{Label(c.question ? tr("Awaiting reply"):tr("View Question"),systemImage:c.question ? "questionmark.bubble.fill":"questionmark.bubble")}
                         .buttonStyle(.bordered).tint(c.question ? chrome.brand:chrome.quiet)
-                        .help("向当前终端发送 Alt + ↑，用于打开 Codex 待答问题")
+                        .help(tr("Send Alt + ↑ to open pending Codex questions"))
                     if c.isLocal || c.item.kind != .plain {
-                        Tool(c.nativeInput ? "text.bubble":"text.bubble.fill",c.nativeInput ? "启用 Codex 草稿框":"切换到原生终端输入，保留草稿"){
+                        Tool(c.nativeInput ? "text.bubble":"text.bubble.fill",c.nativeInput ? tr("Enable Codex drafts"):tr("Use terminal input and keep the draft")){
                             c.nativeInput.toggle();c.surround?.syncPrompt();c.focus()
                         }.foregroundStyle(c.promptVisible ? chrome.brand:chrome.quiet)
                     }
-                    Tool(c.localSelection ? "selection.pin.in.out":"character.cursor.ibeam",c.localSelection ? "恢复应用鼠标操作":"切换为鼠标选字，也可按住 Shift 拖选"){c.toggleSelect()}
+                    Tool(c.localSelection ? "selection.pin.in.out":"character.cursor.ibeam",c.localSelection ? tr("Restore mouse interaction"):tr("Select text with the mouse or hold Shift and drag")){c.toggleSelect()}
                         .foregroundStyle(c.localSelection ? chrome.brand:chrome.ink)
-                    Tool("folder",c.isLocal ? "浏览本机当前目录":"浏览远端文件，点击路径可预览或下载"){c.openFiles()}
-                    Tool(c.isLocal ? "paperclip":"square.and.arrow.up",c.isLocal ? "插入本机文件路径":"上传文件并复制远端路径"){c.chooseFile()}.disabled(c.sending)
-                    Tool("minus.magnifyingglass","缩小文字"){m.zoom(-1)}
-                    Tool("plus.magnifyingglass","放大文字"){m.zoom(1)}
+                    Tool("folder",c.isLocal ? tr("Browse the current local folder"):tr("Browse remote files. Click a path to preview or download.")){c.openFiles()}
+                    Tool(c.isLocal ? "paperclip":"square.and.arrow.up",c.isLocal ? tr("Insert local file path"):tr("Upload files and copy remote paths")){c.chooseFile()}.disabled(c.sending)
+                    Tool("minus.magnifyingglass",tr("Decrease Text Size")){m.zoom(-1)}
+                    Tool("plus.magnifyingglass",tr("Increase Text Size")){m.zoom(1)}
                 }
-                Tool("xmark.circle",c.isLocal ? "关闭本地终端":c.ended ? "关闭终端":"断开连接"){m.close(c)}
+                Tool("xmark.circle",c.isLocal ? tr("Close Local Terminal"):c.ended ? tr("Close Terminal"):tr("Disconnect")){m.close(c)}
             }.font(.system(size:12)).padding(.horizontal,18).frame(height:44)
                 .background(chrome.surface.contentShape(Rectangle()).onTapGesture{c.focus()})
             if !c.unlockNotice.isEmpty && !c.ended {
@@ -153,12 +153,12 @@ struct ConsoleScreen:View {
                     Image(systemName:"key")
                     Text(c.unlockNotice)
                     Spacer()
-                    Tool("xmark","收起钥匙串提示"){c.unlockNotice=""}
+                    Tool("xmark",tr("Dismiss keychain notice")){c.unlockNotice=""}
                 }.font(.caption).foregroundStyle(chrome.quiet).padding(.horizontal,18).background(chrome.fog)
             }
             if c.localSelection {
                 HStack {
-                    Button("正在选字 · 恢复鼠标交互"){c.toggleSelect()}
+                    Button(tr("Selecting text · Restore mouse interaction")){c.toggleSelect()}
                     Spacer()
                 }.font(.caption).padding(.horizontal,20).padding(.vertical,5).background(chrome.fog)
             }

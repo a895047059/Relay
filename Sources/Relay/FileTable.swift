@@ -68,13 +68,13 @@ private final class TransferCell:NSTableCellView {
     func configure(_ r:TransferRow,remote:Bool) {
         title.stringValue=r.name
         let symbol = !r.enabled ? "link":r.folder ? "folder.fill":RemotePreview.image(r.name) ? "photo":RemotePreview.html(r.name) ? "globe":"doc"
-        icon.image=NSImage(systemSymbolName:symbol,accessibilityDescription:r.folder ? "文件夹":"文件")
+        icon.image=NSImage(systemSymbolName:symbol,accessibilityDescription:r.folder ? tr("Folder"):tr("File"))
         icon.contentTintColor=r.folder ? .systemBlue:.secondaryLabelColor
-        action.image=NSImage(systemSymbolName:remote ? "arrow.down.to.line":"arrow.up.to.line",accessibilityDescription:remote ? "下载":"上传")
+        action.image=NSImage(systemSymbolName:remote ? "arrow.down.to.line":"arrow.up.to.line",accessibilityDescription:remote ? tr("Download"):tr("Upload"))
         action.isHidden = !r.enabled
         size.stringValue=r.folder || !r.enabled ? "":ByteCountFormatter.string(fromByteCount:r.size,countStyle:.file)
         alphaValue=r.enabled ? 1:0.48
-        toolTip=r.name+" · "+(!r.enabled ? "不支持传输链接或特殊文件":remote ? (r.folder ? "下载为 ZIP":"下载到本机"):"上传至右侧目录")
+        toolTip=r.name+" · "+(!r.enabled ? tr("Links and special files cannot be transferred"):remote ? (r.folder ? tr("Download as ZIP"):tr("Download to Mac")):tr("Upload to the folder on the right"))
         needsLayout=true
     }
 }
@@ -98,7 +98,7 @@ final class TransferTable:NSTableView,NSTableViewDataSource,NSTableViewDelegate 
         setDraggingSourceOperationMask(.copy,forLocal:true)
         setDraggingSourceOperationMask(.copy,forLocal:false)
         registerForDraggedTypes(remote ? [.fileURL]:NSFilePromiseReceiver.readableDraggedTypes.map{NSPasteboard.PasteboardType($0)})
-        setAccessibilityLabel(remote ? "远端文件":"本机文件")
+        setAccessibilityLabel(remote ? tr("Remote Files"):tr("Local Files"))
     }
     required init?(coder:NSCoder) {fatalError()}
     override func updateTrackingAreas() {

@@ -132,7 +132,7 @@ final class PreviewConnection: @unchecked Sendable {
                     let marker=Data("RELAY_END\n".utf8)
                     while true {
                         let block=output.fileHandleForReading.availableData
-                        guard !block.isEmpty, bytes.count<4_200_000 else { throw RemoteFailure("预览连接已结束") }
+                        guard !block.isEmpty, bytes.count<4_200_000 else { throw RemoteFailure(tr("Preview connection closed")) }
                         bytes.append(block)
                         if bytes.suffix(marker.count).elementsEqual(marker) { break }
                     }

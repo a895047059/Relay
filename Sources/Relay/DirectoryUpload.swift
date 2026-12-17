@@ -15,9 +15,9 @@ final class DirectoryUpload: @unchecked Sendable {
         var total:Int64=0
         mutating func append(_ url:URL,as path:String,check:()->Bool) throws {
             guard check() else {throw CancellationError()}
-            guard items.count<50000,path.utf8.count<8192 else {throw RemoteFailure("项目过多或路径过长，请分批上传。")}
+            guard items.count<50000,path.utf8.count<8192 else {throw RemoteFailure(tr("Too many items or paths too long. Upload in smaller batches."))}
             var s=stat()
-            guard lstat(url.path,&s)==0 else {throw RemoteFailure("无法读取「"+url.lastPathComponent+"」。")}
+            guard lstat(url.path,&s)==0 else {throw RemoteFailure(tr("Could not read “{0}”.", url.lastPathComponent))}
             switch s.st_mode & S_IFMT {
             case S_IFDIR:
                 items.append(Item(path:path,size:-1,source:url))
@@ -25,21 +25,21 @@ final class DirectoryUpload: @unchecked Sendable {
                     try append(child,as:path+"/"+child.lastPathComponent,check:check)
                 }
             case S_IFREG:
-                guard s.st_size>=0,Int64.max-total>=s.st_size else {throw RemoteFailure("文件过大。")}
+                guard s.st_size>=0,Int64.max-total>=s.st_size else {throw RemoteFailure(tr("File too large."))}
                 total+=s.st_size
                 items.append(Item(path:path,size:s.st_size,source:url))
-            default:throw RemoteFailure("目录中含链接或特殊文件，请改选普通文件。")
+            default:throw RemoteFailure(tr("This folder contains links or special files. Select regular files instead."))
             }
         }
         static func build(_ urls:[URL],check:()->Bool) throws -> Batch {
             var batch=Batch()
             let home=NSHomeDirectory()
             let blocked:Set<String>=["/","/Users","/System","/Library","/Applications",home,home+"/.ssh",home+"/.gnupg"]
-            guard (1...100).contains(urls.count) else {throw RemoteFailure("每次请选择 1 至 100 项。")}
+            guard (1...100).contains(urls.count) else {throw RemoteFailure(tr("Select 1 to 100 items at a time."))}
             var names=Set<String>()
             for url in urls {
                 guard url.isFileURL,!blocked.contains(url.resolvingSymlinksInPath().standardizedFileURL.path),
-                      names.insert(url.lastPathComponent).inserted else {throw RemoteFailure("请分开上传同名项目，并避开系统目录和个人主目录。")}
+                      names.insert(url.lastPathComponent).inserted else {throw RemoteFailure(tr("Upload items with identical names separately. Avoid system folders and the home folder."))}
                 try batch.append(url,as:url.lastPathComponent,check:check)
             }
             return batch
@@ -67,10 +67,10 @@ final class DirectoryUpload: @unchecked Sendable {
     }
 
     private func send(_ files:[URL],_ folder:String,_ host:Host,_ progress:(Int64,Int64)->Void) throws -> [String] {
-        guard folder.hasPrefix("/"),folder.utf8.count<8192 else {throw RemoteFailure("请先打开远端目录。")}
+        guard folder.hasPrefix("/"),folder.utf8.count<8192 else {throw RemoteFailure(tr("Open a remote folder first."))}
         let batch=try Batch.build(files,check:active)
         let input=Pipe(),output=Pipe(),writer=input.fileHandleForWriting
-        let failure=RemoteFailure("上传中断，请检查目标目录、可用空间和写入权限。")
+        let failure=RemoteFailure(tr("Upload interrupted. Check the destination, available space and write permissions."))
         process.executableURL=URL(fileURLWithPath:"/usr/bin/ssh")
         let command=SSH.environment+"exec python3 -I -c "+SSH.quote(Self.receiver)+" "+Data(folder.utf8).base64EncodedString()
         process.arguments=host.batchOptions+SSH.options+host.arguments+[command]
@@ -120,7 +120,7 @@ final class DirectoryUpload: @unchecked Sendable {
             }
             var after=stat()
             guard fstat(fd,&after)==0,after.st_size==s.st_size,after.st_mtimespec.tv_sec==s.st_mtimespec.tv_sec,
-                  after.st_mtimespec.tv_nsec==s.st_mtimespec.tv_nsec else {throw RemoteFailure("文件在传输中有变化，请重新上传。")}
+                  after.st_mtimespec.tv_nsec==s.st_mtimespec.tv_nsec else {throw RemoteFailure(tr("File changed during transfer. Upload again."))}
         }
         try write(Data("null\n".utf8))
         try writer.close()

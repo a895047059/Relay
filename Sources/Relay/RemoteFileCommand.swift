@@ -13,7 +13,7 @@ struct FileQuery: Encodable {
 
     func command() throws -> String {
         guard path.utf8.count <= 8192, cwd.utf8.count <= 8192, filter.utf8.count <= 1024,
-              !path.contains("\0") else { throw RemoteFailure("路径或搜索内容过长。") }
+              !path.contains("\0") else { throw RemoteFailure(tr("Path or search query too long.")) }
         let input=try JSONEncoder().encode(self).base64EncodedString()
         return SSH.environment + "exec python3 -I -c " + SSH.quote(Self.reader) + " " + input
     }

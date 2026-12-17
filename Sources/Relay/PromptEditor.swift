@@ -71,8 +71,8 @@ final class PromptEditor:NSView {
     let text=PromptText(frame:NSRect(x:0,y:0,width:300,height:20))
     let attachments=DraftFiles()
     private let surface=NSView(), scroll=NSScrollView()
-    private let placeholder=NSTextField(labelWithString:"输入消息，或粘贴文件")
-    private let hint=NSTextField(labelWithString:"⇧↩ 换行")
+    private let placeholder=NSTextField(labelWithString:tr("Type a message or paste files"))
+    private let hint=NSTextField(labelWithString:tr("⇧↩ New line"))
     private let send=NSButton(),clip=NSButton()
     private let bar=CALayer(), percent=NSTextField(labelWithString:"")
     private var observation:AnyCancellable?
@@ -88,6 +88,15 @@ final class PromptEditor:NSView {
     override var undoManager:UndoManager? {history}
     var editing:Bool {window?.firstResponder === text}
     var isEmpty:Bool {text.textStorage?.length==0 && attachments.paths.isEmpty}
+    @objc private func refreshLanguage() {
+        placeholder.stringValue=tr("Type a message or paste files")
+        hint.stringValue=tr("⇧↩ New line")
+        text.setAccessibilityLabel(tr("Codex message"))
+        send.toolTip=tr("Send (Return)")
+        clip.toolTip=tr("Add Attachment")
+        send.setAccessibilityLabel(send.toolTip)
+        clip.setAccessibilityLabel(clip.toolTip)
+    }
     override init(frame:NSRect) {
         super.init(frame:frame)
         wantsLayer=true
@@ -117,7 +126,7 @@ final class PromptEditor:NSView {
         text.textContainer?.widthTracksTextView=true
         text.textContainer?.lineFragmentPadding=0
         text.textContainerInset = .zero
-        text.setAccessibilityLabel("Codex 消息")
+        text.setAccessibilityLabel(tr("Codex message"))
         scroll.documentView=text
         text.registerForDraggedTypes(text.registeredDraggedTypes + [.fileURL]+TerminalClipboard.imageTypes)
         func configure(_ button:NSButton,_ icon:String,_ label:String,_ action:Selector) {
@@ -127,9 +136,10 @@ final class PromptEditor:NSView {
             button.imagePosition = .imageOnly
             button.target=self;button.action=action;button.toolTip=label
         }
-        configure(send,"arrow.up","发送（回车）",#selector(submit))
-        configure(clip,"paperclip","添加附件",#selector(choose))
+        configure(send,"arrow.up",tr("Send (Return)"),#selector(submit))
+        configure(clip,"paperclip",tr("Add Attachment"),#selector(choose))
         send.wantsLayer=true;send.layer?.cornerRadius=8
+        NotificationCenter.default.addObserver(self,selector:#selector(refreshLanguage),name:LanguageSettings.changed,object:nil)
         hint.font = .systemFont(ofSize:11)
         percent.font = .monospacedDigitSystemFont(ofSize:10,weight:.medium)
         percent.isHidden=true
@@ -261,10 +271,10 @@ final class PromptEditor:NSView {
               Date().timeIntervalSince(lastSend)>0.25 else {return}
         guard !isHidden,window != nil,c.connected,!c.ended,c.surround === superview,
               c.terminal.relayPromptSample() != nil else {
-            c.info="终端暂时无法接收消息，已保留草稿。";return
+            c.info=tr("Terminal unavailable. Your draft is saved.");return
         }
         guard let packet=PromptMessage.packet(text.string,paths:attachments.paths) else {
-            c.info="请检查空白内容或不可见的控制字符。";return
+            c.info=tr("Check for blank text or hidden control characters.");return
         }
         if !c.info.isEmpty && c.pendingPaths==nil {c.info=""}
         lastSend=Date()

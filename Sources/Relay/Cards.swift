@@ -18,12 +18,12 @@ struct CardGrid:View {
                 PreviewClock(feed:feed,live:live,reconnect:{m.revision+=1})
                 Spacer()
                 if pages>1 {
-                    Tool("chevron.left","上一页"){page=max(0,page-1)}.disabled(page==0)
+                    Tool("chevron.left",tr("Previous Page")){page=max(0,page-1)}.disabled(page==0)
                     Text("\(min(page+1,pages)) / \(pages)")
-                    Tool("chevron.right","下一页"){page=min(page+1,pages-1)}.disabled(page+1>=pages)
+                    Tool("chevron.right",tr("Next Page")){page=min(page+1,pages-1)}.disabled(page+1>=pages)
                 }
                 Button {live.toggle()} label:{
-                    Label(live ? "隐藏预览":"显示预览",systemImage:live ? "eye.slash":"eye")
+                    Label(live ? tr("Hide Preview"):tr("Show Preview"),systemImage:live ? "eye.slash":"eye")
                 }.buttonStyle(.plain)
             }.font(.system(size:12)).foregroundStyle(chrome.quiet).frame(height:29)
             LazyVGrid(columns:[GridItem(.adaptive(minimum:312,maximum:690),spacing:16)],spacing:16) {
@@ -53,14 +53,14 @@ private struct PreviewClock:View {
         HStack(spacing:7) {
             Circle().fill(live && !feed.offline && feed.updated != nil ? chrome.jade:chrome.quiet.opacity(0.45))
                 .frame(width:6,height:6)
-            if !live {Text("预览已隐藏")}
+            if !live {Text(tr("Preview hidden"))}
             else if feed.offline {
-                Text("预览已断开").foregroundStyle(.orange)
-                Button("重新连接",action:reconnect)
+                Text(tr("Preview disconnected")).foregroundStyle(.orange)
+                Button(tr("Reconnect"),action:reconnect)
             } else if let date=feed.updated {
-                Text("实时预览")
+                Text(tr("Live Preview"))
                 Text(date,format:.dateTime.hour().minute().second()).monospacedDigit()
-            } else {Text("正在读取终端…")}
+            } else {Text(tr("Reading terminal…"))}
         }.lineLimit(1)
     }
 }
@@ -91,9 +91,9 @@ private struct SessionCard:View {
                         .multilineTextAlignment(.leading).help(entry.displayName)
                         .frame(maxWidth:.infinity,alignment:.leading)
                     if !hidden {
-                        let activity=offline ? nil:preview?.status
+                        let activity=offline ? nil:preview?.localizedStatus
                         Text(activity ?? "").font(.system(size:12,weight:.medium)).lineLimit(1)
-                            .foregroundStyle(activity=="待回复" ? Color.orange:chrome.jade).frame(width:40)
+                            .foregroundStyle(preview?.status=="待回复" ? Color.orange:chrome.jade).minimumScaleFactor(0.8).frame(maxWidth:96,alignment:.trailing)
                     }
                     Image(systemName:"arrow.up.left.and.arrow.down.right").font(.system(size:12)).foregroundStyle(hovered ? chrome.brand:chrome.quiet)
                 }.padding(.leading,15).padding(.trailing,46).frame(height:52)
@@ -104,7 +104,7 @@ private struct SessionCard:View {
                             PreviewText(lines:preview.lines).equatable()
                                 .padding(.horizontal,12).padding(.vertical,10).foregroundStyle(theme.foreground)
                         } else {
-                            Text(offline ? "预览不可用":preview==nil ? "正在获取输出…":"暂无输出")
+                            Text(offline ? tr("Preview unavailable"):preview==nil ? tr("Getting output…"):tr("No output yet"))
                                 .font(.callout).foregroundStyle(theme.foreground.opacity(0.75)).padding(13)
                         }
                     }.frame(maxWidth:.infinity).frame(height:174).clipped()
@@ -119,14 +119,14 @@ private struct SessionCard:View {
                     } else if !offline,let elapsed=preview?.time {
                         Image(systemName:"clock")
                         Text(elapsed).monospacedDigit()
-                    } else if opened {Text("本机已打开")}
-                    else {Text(entry.connected ? "已有连接":"已分离")}
+                    } else if opened {Text(tr("Open here"))}
+                    else {Text(entry.connected ? tr("Attached"):tr("Detached"))}
                 }.font(.system(size:12)).monospacedDigit().lineLimit(1).foregroundStyle(chrome.quiet).padding(.horizontal,15).frame(height:37)
             }.frame(minWidth:0,maxWidth:.infinity).contentShape(Rectangle())
                 .background(chrome.card,in:RoundedRectangle(cornerRadius:14))
                 .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(hovered ? chrome.brand.opacity(0.6):chrome.line))
         }.buttonStyle(.plain).onHover {hovered=$0}
-            .accessibilityLabel("打开 \(entry.displayName)，\(entry.detail)，\(preview?.status ?? entry.program)")
+            .accessibilityLabel(tr("Open {0}, {1}, {2}", entry.displayName, entry.detail, preview?.localizedStatus ?? entry.program))
     }
 }
 

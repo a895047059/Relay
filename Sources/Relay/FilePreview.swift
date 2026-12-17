@@ -31,7 +31,7 @@ struct StaticDocument: NSViewRepresentable {
         let rules = #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}},{"trigger":{"url-filter":"^data:image/"},"action":{"type":"ignore-previous-rules"}}]"#
         WKContentRuleListStore.default().compileContentRuleList(forIdentifier:"RelayStaticPreview1",encodedContentRuleList:rules) { [weak view] list,_ in
             guard let view,view.navigationDelegate != nil else {return}
-            guard let list else {view.loadHTMLString("无法安全预览，请下载后查看。",baseURL:nil);return}
+            guard let list else {view.loadHTMLString(tr("Safe preview unavailable. Download to view."),baseURL:nil);return}
             view.configuration.userContentController.add(list)
             view.load(data,mimeType:svg ? "image/svg+xml":"text/html",characterEncodingName:"utf-8",baseURL:URL(string:"about:blank")!)
         }
@@ -56,9 +56,9 @@ struct RemoteImageView:View {
             }
         }.overlay(alignment:.bottom) {
             HStack(spacing:14) {
-                Button {scale=max(0.5,scale/1.5)} label:{Image(systemName:"minus.magnifyingglass")}.help("缩小")
-                Button("适应窗口"){scale=1}
-                Button {scale=min(8,scale*1.5)} label:{Image(systemName:"plus.magnifyingglass")}.help("放大")
+                Button {scale=max(0.5,scale/1.5)} label:{Image(systemName:"minus.magnifyingglass")}.help(tr("Zoom Out"))
+                Button(tr("Fit to Window")){scale=1}
+                Button {scale=min(8,scale*1.5)} label:{Image(systemName:"plus.magnifyingglass")}.help(tr("Zoom In"))
             }.buttonStyle(.plain).padding(10).background(.regularMaterial,in:Capsule()).padding()
         }
     }
@@ -77,10 +77,10 @@ struct PreviewLoading:View {
                 let fraction=Double(bytes)/Double(total)
                 ProgressView(value:fraction).progressViewStyle(.linear).frame(width:200)
                     .animation(reduce ? nil:.linear(duration:0.12),value:bytes)
-                Text("正在加载预览 · \(Int(fraction*100))%").monospacedDigit().foregroundStyle(.secondary)
+                Text(tr("Loading preview · {0}%", Int(fraction*100))).monospacedDigit().foregroundStyle(.secondary)
             } else {
                 ProgressView().progressViewStyle(.linear).frame(width:200)
-                Text(bytes>0 ? "正在生成预览…":"正在读取文件…").foregroundStyle(.secondary)
+                Text(bytes>0 ? tr("Preparing preview…"):tr("Reading file…")).foregroundStyle(.secondary)
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(nsColor:.textBackgroundColor))
     }
@@ -94,7 +94,7 @@ struct PreviewContent:View {
         case .web(let data,let svg):
             StaticDocument(data:data,svg:svg,loaded:{waiting=false}).overlay {
                 if waiting {
-                    ProgressView(svg ? "正在显示图片…":"正在显示网页…").controlSize(.small)
+                    ProgressView(svg ? tr("Loading image…"):tr("Loading webpage…")).controlSize(.small)
                         .frame(maxWidth:.infinity,maxHeight:.infinity).background(.background)
                 }
             }

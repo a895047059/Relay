@@ -8,7 +8,7 @@ final class PreviewLease:Sendable {
     init(_ url:URL,create:Bool) throws {
         self.url=url
         let fd=Darwin.open(url.path,(create ? O_CREAT|O_EXCL|O_RDWR : O_RDONLY)|O_SHLOCK|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC,0o600)
-        guard fd>=0 else {throw RemoteFailure("无法读取预览缓存，请重新打开文件。")}
+        guard fd>=0 else {throw RemoteFailure(tr("Cannot read the preview cache. Reopen the file."))}
         handle=FileHandle(fileDescriptor:fd,closeOnDealloc:true)
     }
 }
@@ -68,7 +68,7 @@ struct PreviewReference {
     init(_ url:URL,temporary:Bool=false,version:String="") throws {
         var s=stat()
         guard url.isFileURL,lstat(url.path,&s)==0,s.st_mode & S_IFMT==S_IFREG else {
-            throw RemoteFailure("文件已移动或无法打开。")
+            throw RemoteFailure(tr("File moved or unavailable."))
         }
         self.url=url;self.temporary=temporary;self.version=version
         inode=s.st_ino;size=s.st_size;seconds=s.st_mtimespec.tv_sec;nanos=s.st_mtimespec.tv_nsec

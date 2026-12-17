@@ -4,7 +4,7 @@ struct ThemePicker:View {
     @EnvironmentObject var m:Workspace
     @State private var show=false
     var body:some View {
-        Tool("paintpalette","窗口与终端主题 · "+m.theme.name){show.toggle()}
+        Tool("paintpalette",tr("Window and terminal theme · ")+m.theme.localizedName){show.toggle()}
             .popover(isPresented:$show,arrowEdge:.bottom) {
                 ThemeBrowser().environmentObject(m)
                     .preferredColorScheme(m.theme.dark ? .dark:.light)
@@ -22,12 +22,12 @@ struct ThemeBrowser:View {
     var body:some View {
         VStack(alignment:.leading,spacing:14) {
             HStack {
-                Text("窗口与终端").font(.headline)
+                Text(tr("Window and Terminal")).font(.headline)
                 Spacer()
-                Text(m.theme.name).foregroundStyle(chrome.quiet).lineLimit(1)
+                Text(m.theme.localizedName).foregroundStyle(chrome.quiet).lineLimit(1)
             }
-            Picker("主题来源",selection:$library) {
-                Text("精选").tag(false)
+            Picker(tr("Theme source"),selection:$library) {
+                Text(tr("Curated")).tag(false)
                 Text("Ghostty").tag(true)
             }.labelsHidden().pickerStyle(.segmented)
             Group {
@@ -45,29 +45,29 @@ struct ThemeBrowser:View {
                                         Spacer(minLength:0)
                                         Image(systemName:"checkmark").font(.system(size:11,weight:.bold)).opacity(selected ? 1:0)
                                     }
-                                    Text(t.name).font(.system(size:12,weight:.medium)).lineLimit(1).minimumScaleFactor(0.9)
+                                    Text(t.localizedName).font(.system(size:12,weight:.medium)).lineLimit(1).minimumScaleFactor(0.9)
                                 }.padding(.horizontal,10).frame(maxWidth:.infinity,minHeight:54,alignment:.leading)
                                     .foregroundStyle(t.foreground)
                                     .background(t.background,in:RoundedRectangle(cornerRadius:9))
                                     .overlay(RoundedRectangle(cornerRadius:9).strokeBorder(selected ? chrome.brand:chrome.line,lineWidth:selected ? 2:1))
                                     .contentShape(Rectangle())
-                            }.buttonStyle(.plain).accessibilityLabel(t.name).accessibilityAddTraits(selected ? .isSelected:[])
+                            }.buttonStyle(.plain).accessibilityLabel(t.localizedName).accessibilityAddTraits(selected ? .isSelected:[])
                         }
                     }
                 }
             }.frame(height:240)
             Divider()
             HStack {
-                Text("终端字形")
+                Text(tr("Terminal lettering"))
                 Spacer()
-                Picker("终端字形",selection:$m.lettering) {
-                    ForEach(TerminalLettering.allCases,id:\.self){style in Text(style.rawValue).tag(style)}
+                Picker(tr("Terminal lettering"),selection:$m.lettering) {
+                    ForEach(TerminalLettering.allCases,id:\.self){style in Text(style.localizedName).tag(style)}
                 }.labelsHidden().pickerStyle(.segmented).frame(width:208)
             }
             HStack {
-                Toggle("增强文字对比度",isOn:$m.contrast).toggleStyle(.switch).controlSize(.small)
+                Toggle(tr("Increase text contrast"),isOn:$m.contrast).toggleStyle(.switch).controlSize(.small)
                 Spacer()
-                Text("Aa  0O  1l  终端").font(Font(NSFont.monospacedSystemFont(ofSize:14,weight:m.lettering.weight)))
+                Text(tr("Aa  0O  1l  Terminal")).font(Font(NSFont.monospacedSystemFont(ofSize:14,weight:m.lettering.weight)))
                     .foregroundStyle(m.theme.foreground).padding(.vertical,4).padding(.horizontal,8)
                     .background(m.theme.background,in:RoundedRectangle(cornerRadius:5))
             }
@@ -82,14 +82,14 @@ struct ThemeBrowser:View {
     private var ghostty:some View {
         VStack(spacing:10) {
             HStack {
-                TextField("搜索 Ghostty 主题",text:$search).textFieldStyle(.roundedBorder)
+                TextField(tr("Search Ghostty themes"),text:$search).textFieldStyle(.roundedBorder)
                 Text(String(files.count)).foregroundStyle(chrome.quiet)
-                Button("导入…"){let p=NSOpenPanel();p.showsHiddenFiles=true;if p.runModal() == .OK,let url=p.url {choose(url)} }
+                Button(tr("Import…")){let p=NSOpenPanel();p.showsHiddenFiles=true;if p.runModal() == .OK,let url=p.url {choose(url)} }
             }
             ScrollView {
                 LazyVStack(spacing:1) {
                     let filtered=files.filter{search.isEmpty || $0.lastPathComponent.localizedCaseInsensitiveContains(search)}
-                    if filtered.isEmpty {Text(files.isEmpty ? "可导入本机主题文件":"没有匹配的主题").foregroundStyle(.secondary).padding(.vertical,14)}
+                    if filtered.isEmpty {Text(files.isEmpty ? tr("Import a local theme file"):tr("No matching themes")).foregroundStyle(.secondary).padding(.vertical,14)}
                     ForEach(filtered,id:\.self){file in
                         Button{choose(file)}label:{
                             HStack {
@@ -106,6 +106,6 @@ struct ThemeBrowser:View {
 
     private func choose(_ url:URL) {
         if let t=TerminalTheme.read(url) {m.setTheme(t,file:url);problem=""}
-        else {problem="未找到可用的前景色和背景色，请选择 Ghostty 主题。"}
+        else {problem=tr("No valid foreground and background colors. Choose a Ghostty theme.")}
     }
 }

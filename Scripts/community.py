@@ -31,8 +31,8 @@ extension CredentialRequest {
     func send() -> Data? { perform() }
 }
 """)
-replace("HostEditor.swift", "若系统询问 RelayKeychain 的访问权限，选择“始终允许”可在更新后继续使用。",
-        "自行编译后，系统可能再次询问访问权限。")
+replace("HostEditor.swift", "If prompted for RelayKeychain access, choose “Always Allow” to retain access after updates.",
+        "macOS may ask for access again after you rebuild.")
 replace("RelayUpdates.swift", 'guard Bundle.main.bundleURL.pathExtension=="app",observers.isEmpty else {return}',
         'guard Bundle.main.object(forInfoDictionaryKey:"SUFeedURL") != nil,observers.isEmpty else {return}')
 path = source / "RelayUpdates.swift"
@@ -42,7 +42,7 @@ if text.count(marker) != 1 or not text.rstrip().endswith("}"):
     raise SystemExit("Review update preferences")
 path.write_text(text.split(marker)[0] + marker + """
     var body:some View {
-        Text("社区构建不自动更新。请从源码重新构建以获取新版。")
+        Text(tr("Community builds do not update automatically. Rebuild from source for the latest version."))
             .font(.callout).foregroundStyle(.secondary)
     }
 }

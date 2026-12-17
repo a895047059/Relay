@@ -38,7 +38,7 @@ final class DraftFiles:NSScrollView {
         for (i,path) in uploaded.enumerated() {
             let name:String
             if local,case let .files(urls)=payload,urls.indices.contains(i) {name=urls[i].lastPathComponent}
-            else if local {name="截图.png"}
+            else if local {name=tr("Screenshot.png")}
             else {name=(path as NSString).lastPathComponent}
             let button=NSButton(title:" "+String(name.prefix(21))+"  ×",target:self,action:#selector(removeChip))
             button.font = .systemFont(ofSize:12)
@@ -46,8 +46,8 @@ final class DraftFiles:NSScrollView {
             button.imagePosition = .imageLeading
             button.image=NSImage(systemSymbolName:"doc",accessibilityDescription:nil)
             button.imageScaling = .scaleProportionallyDown
-            button.toolTip="从草稿移除 "+name+"（保留原文件）"
-            button.setAccessibilityLabel("移除附件 "+name)
+            button.toolTip=tr("Remove from draft · ")+name+tr(" (keep original)")
+            button.setAccessibilityLabel(tr("Remove attachment · ")+name)
             button.sizeToFit()
             button.frame.size=CGSize(width:min(218,button.frame.width+22),height:30)
             paths.append(path)

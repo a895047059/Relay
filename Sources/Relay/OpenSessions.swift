@@ -29,7 +29,9 @@ extension Workspace {
         let grouped=Dictionary(grouping:consoles,by:{$0.host.id})
         return grouped.compactMap { id,opened -> OpenServer? in
             guard let h=hosts.first(where:{$0.id==id}) ?? opened.first?.host else {return nil}
-            let matches=h.matches(query) ? opened:opened.filter {
+            let localMatch = id == LocalShell.group.id && !query.isEmpty &&
+                [tr("This Mac"),tr("Local Terminal")].contains {$0.localizedCaseInsensitiveContains(query)}
+            let matches=h.matches(query) || localMatch ? opened:opened.filter {
                 $0.displayName.localizedCaseInsensitiveContains(query) ||
                 $0.item.name.localizedCaseInsensitiveContains(query)
             }

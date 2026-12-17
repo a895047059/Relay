@@ -47,7 +47,7 @@ struct LocalShell {
     static func paths(_ files:[URL]) throws ->[String] {
         guard !files.isEmpty,files.allSatisfy({$0.isFileURL && $0.path.hasPrefix("/") &&
             $0.path.rangeOfCharacter(from:.controlCharacters)==nil}) else {
-            throw RemoteFailure("文件名包含控制字符，无法插入路径。")
+            throw RemoteFailure(tr("Cannot insert a path with control characters in its filename."))
         }
         return files.map{SSH.quote($0.path)}
     }
@@ -101,10 +101,10 @@ extension Console {
                 if inputRevision==revision,terminal.window?.isKeyWindow==true,terminal.window?.firstResponder===terminal,
                    terminal.window?.attachedSheet==nil,!frameSelected,!terminal.hasMarkedText() {
                     insertPaths()
-                } else {info="本机路径已就绪"}
+                } else {info=tr("Local path ready")}
             } catch {
                 self?.sending=false
-                self?.info=(error as? RemoteFailure)?.message ?? "无法准备本机文件。"
+                self?.info=(error as? RemoteFailure)?.message ?? tr("Could not prepare local files.")
             }
         }
     }

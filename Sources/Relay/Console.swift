@@ -29,12 +29,12 @@ import SwiftTerm
     let requestedCodex: Bool
     @Published var waiting=false
     var connectionLabel:String {
-        if isLocal {return ended ? "本地终端已结束":connected ? "本地终端":"正在启动本地终端…"}
-        if retryPending {return "连接中断，等待重连…"}
-        if ended {return "连接已结束"}
+        if isLocal {return ended ? tr("Local terminal closed"):connected ? tr("Local Terminal"):tr("Starting local terminal…")}
+        if retryPending {return tr("Connection lost. Waiting to reconnect…")}
+        if ended {return tr("Connection closed")}
         if connected {return item.kind.rawValue}
-        if waiting {return started ? "尚未收到远端响应":"终端未启动"}
-        return "正在连接…"
+        if waiting {return started ? tr("No response from the server yet"):tr("Terminal not started")}
+        return tr("Connecting…")
     }
     @Published var ended = false
     @Published var title = ""
@@ -60,7 +60,7 @@ import SwiftTerm
         let status=String(title.dropFirst(prefix.count))
         if let key=unlock?.challenge(title),let ref=host.unlockReference {
             let deadline=Date().addingTimeInterval(14)
-            unlockNotice="正在解锁远端钥匙串…"
+            unlockNotice=tr("Unlocking remote keychain…")
             Task { [weak self] in
                 let packet=await Task.detached(priority:.userInitiated) {
                     LoginStore.password(ref).flatMap{MacUnlock.seal($0,publicKey:key)}
@@ -71,9 +71,9 @@ import SwiftTerm
         } else if status=="open" || status=="unavailable" || status=="failed" {
             unlock=nil
             if status=="open" {
-                unlockNotice=item.kind != .plain && !requestedCreation ? "本次 SSH 已解锁。若旧会话仍提示登录，请在旧会话内解锁或新建会话。":"远端钥匙串已解锁"
+                unlockNotice=item.kind != .plain && !requestedCreation ? tr("Unlocked for this SSH connection. If an older session still asks you to sign in, unlock it there or start a new session."):tr("Remote keychain unlocked")
             } else {
-                unlockNotice=status=="unavailable" ? "未自动解锁。请检查远端 Mac 的用户名和命令行工具。":"未能解锁远端钥匙串。可继续使用终端，或编辑服务器检查密码。"
+                unlockNotice=status=="unavailable" ? tr("Could not unlock automatically. Check the remote Mac’s username and command line tools."):tr("Could not unlock the remote keychain. You can keep working or edit the server to check the password.")
             }
         }
         return true
@@ -222,7 +222,7 @@ import SwiftTerm
             DispatchQueue.main.asyncAfter(deadline:.now()+45) { [weak self] in
                 guard let self,!self.ended,self.unlock?.prefix==attempt.prefix else {return}
                 self.unlock=nil
-                self.unlockNotice="未收到解锁结果，请在远端检查钥匙串。"
+                self.unlockNotice=tr("No unlock response. Check the remote keychain.")
             }
         }
         if resuming {
@@ -263,7 +263,7 @@ import SwiftTerm
                 uploadMeter.finish(success:true)
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(path,forType:.string)
-                info="已上传，远端路径已复制"
+                info=tr("Uploaded. Remote path copied.")
             } catch { uploadMeter.finish(success:false);info=error.localizedDescription }
             sending=false
             if terminal.window?.isKeyWindow==true && !ended {focus()}
@@ -286,7 +286,7 @@ import SwiftTerm
     }
     func processFailedToStart(source:TerminalView,error:LocalProcessError) {
         guard !ended else {return}
-        if isLocal {info="无法启动本地 Shell，请检查账户的登录 Shell 设置。"}
+        if isLocal {info=tr("Could not start the local shell. Check your account’s login shell.")}
         disconnected=item.hasInstanceID
         finishActivity(exited:true);ended=true;onChange?()
         onSessionChange?()

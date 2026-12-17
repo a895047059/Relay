@@ -10,18 +10,18 @@ struct Sidebar:View {
         VStack(spacing:0) {
             HStack {
                 Spacer()
-                Tool("sidebar.left","隐藏侧栏"){m.sidebar=false}
-                Tool("plus","添加服务器"){m.sheet = .add}
+                Tool("sidebar.left",tr("Hide Sidebar")){m.sidebar=false}
+                Tool("plus",tr("Add Server")){m.sheet = .add}
             }.padding(.horizontal,12).frame(height:54)
             HStack(spacing:7) {
                 Image(systemName:"magnifyingglass").font(.system(size:13))
-                TextField("搜索已打开的会话",text:$query).textFieldStyle(.plain).focused($searching)
+                TextField(tr("Search open sessions"),text:$query).textFieldStyle(.plain).focused($searching)
                     .onSubmit {
                         if let c=groups.flatMap(\.sessions).first {query="";searching=false;m.activate(c)}
                     }
                 if !query.isEmpty {
                     Button{query=""}label:{Image(systemName:"xmark.circle.fill")}.buttonStyle(.plain)
-                        .accessibilityLabel("清除搜索")
+                        .accessibilityLabel(tr("Clear Search"))
                 }
             }.foregroundStyle(chrome.quiet).padding(.horizontal,10).frame(height:33)
                 .background(chrome.ink.opacity(0.042),in:RoundedRectangle(cornerRadius:8))
@@ -33,11 +33,11 @@ struct Sidebar:View {
                     }
                     if groups.isEmpty {
                         VStack(spacing:10) {
-                            Text(query.isEmpty ? "还没有打开的会话":"没有匹配的会话")
+                            Text(query.isEmpty ? tr("No open sessions"):tr("No matching sessions"))
                                 .font(.callout).foregroundStyle(chrome.quiet)
                             if query.isEmpty {
-                                Button("新建本地终端"){m.openLocal()}.buttonStyle(.plain).foregroundStyle(chrome.brand)
-                                Button("选择服务器"){m.showServers()}.buttonStyle(.plain).foregroundStyle(chrome.brand)
+                                Button(tr("New Local Terminal")){m.openLocal()}.buttonStyle(.plain).foregroundStyle(chrome.brand)
+                                Button(tr("Select Server")){m.showServers()}.buttonStyle(.plain).foregroundStyle(chrome.brand)
                             }
                         }.frame(maxWidth:.infinity).padding(.vertical,14)
                     }
@@ -48,13 +48,13 @@ struct Sidebar:View {
                 Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:28,height:28)
                 Text("Relay").font(.system(size:14,weight:.semibold))
                 Spacer()
-                Tool("terminal","新建本地终端  ⇧ ⌘ T"){query="";searching=false;m.openLocal()}
-                Tool("server.rack","选择服务器  ⌘ K"){m.showServers()}
+                Tool("terminal",tr("New Local Terminal  ⇧ ⌘ T")){query="";searching=false;m.openLocal()}
+                Tool("server.rack",tr("Select Server  ⌘ K")){m.showServers()}
                     .background(m.choosingServer ? chrome.selection:Color.clear,in:RoundedRectangle(cornerRadius:7))
                     .popover(isPresented:$m.choosingServer,arrowEdge:.top) {
                         ServerPicker().environmentObject(m).environment(\.chrome,m.chrome)
                     }
-                Tool("gearshape","偏好设置"){m.sheet = .prefs}
+                Tool("gearshape",tr("Settings")){m.sheet = .prefs}
             }.padding(.horizontal,14).frame(height:53)
         }.foregroundStyle(chrome.ink).background(chrome.fog)
     }
@@ -71,6 +71,7 @@ private struct ServerSection:View {
     var body:some View {
         let h=group.host
         let local=group.isLocal
+        let serverName=local ? tr("This Mac"):h.name
         let chosen=m.selected?.id==group.id && m.active==nil
         let count=group.sessions.count
         VStack(alignment:.leading,spacing:2) {
@@ -81,7 +82,7 @@ private struct ServerSection:View {
                     Image(systemName:folded ? "chevron.right":"chevron.down")
                         .font(.system(size:10,weight:.semibold)).frame(width:24,height:32).contentShape(Rectangle())
                 }.buttonStyle(.plain).disabled(searching)
-                    .accessibilityLabel((folded ? "展开":"折叠")+h.name)
+                    .accessibilityLabel((folded ? tr("Expand "):tr("Collapse "))+serverName)
                 Button {
                     clearSearch()
                     m.foldedServers.remove(group.id)
@@ -89,17 +90,17 @@ private struct ServerSection:View {
                 } label:{
                     HStack(spacing:7) {
                         Image(systemName:local ? "laptopcomputer":h.id.contains("macmini") ? "macmini":"server.rack").font(.system(size:13))
-                        Text(h.name).lineLimit(1).truncationMode(.middle).font(.system(size:13,weight:.semibold))
+                        Text(serverName).lineLimit(1).truncationMode(.middle).font(.system(size:13,weight:.semibold))
                         Spacer(minLength:0)
                         if folded && group.hasUnread(after:0) {ActivityMark(activity:.unread)}
                         Text(String(count)).font(.caption.monospacedDigit()).foregroundStyle(chrome.quiet)
                     }.padding(.trailing,10).frame(height:33).contentShape(Rectangle())
-                }.buttonStyle(.plain).help("查看 "+h.name+" 的会话")
+                }.buttonStyle(.plain).help(tr("Sessions on {0}", serverName))
             }.foregroundStyle(chosen ? chrome.brand:chrome.ink)
                 .background(chosen ? chrome.selection:Color.clear,in:RoundedRectangle(cornerRadius:8))
                 .contextMenu {
-                    if local {Button("新建本地终端"){m.openLocal()}}
-                    else {Button("编辑与重命名…"){m.edit(h)}}
+                    if local {Button(tr("New Local Terminal")){m.openLocal()}}
+                    else {Button(tr("Edit and Rename…")){m.edit(h)}}
                 }
             if !folded {
                 ForEach(group.visible(expanded:expanded)) { c in
@@ -111,7 +112,7 @@ private struct ServerSection:View {
                     } label:{
                         HStack(spacing:7) {
                             Image(systemName:expanded ? "chevron.up":"chevron.down").font(.system(size:10,weight:.medium))
-                            Text(expanded ? "收起":"展开其余 \(count-OpenServer.limit) 个会话")
+                            Text(expanded ? tr("Show Less"):tr("Show {0} more", count-OpenServer.limit))
                             if !expanded && group.hasUnread(after:OpenServer.limit) {ActivityMark(activity:.unread)}
                             Spacer()
                         }.font(.system(size:12)).padding(.leading,32).frame(height:29).contentShape(Rectangle())
@@ -129,10 +130,10 @@ private struct ActivityMark:View {
         switch activity {
         case .running:
             RunningBars().foregroundStyle(chrome.jade)
-                .accessibilityLabel("运行中").help("运行中")
+                .accessibilityLabel(tr("Running")).help(tr("Running"))
         case .unread:
             Image(systemName:"circle.fill").font(.system(size:9)).foregroundStyle(Color(nsColor:.systemYellow))
-                .accessibilityLabel("已结束，未查看").help("已结束，未查看")
+                .accessibilityLabel(tr("Finished, unread")).help(tr("Finished, unread"))
         case .idle: EmptyView()
         }
     }
@@ -152,20 +153,20 @@ private struct LiveRow:View {
                         Color.clear.frame(width:14,height:14)
                         if c.question && !c.ended {
                             Image(systemName:"questionmark.bubble.fill").font(.system(size:12))
-                                .foregroundStyle(chrome.brand).accessibilityLabel("待回复").help("待回复")
+                                .foregroundStyle(chrome.brand).accessibilityLabel(tr("Needs reply")).help(tr("Needs reply"))
                         } else {ActivityMark(activity:c.activity)}
                     }.frame(width:14)
                     VStack(alignment:.leading,spacing:2) {
                         Text(verbatim:c.displayName).lineLimit(2).multilineTextAlignment(.leading)
                             .font(.system(size:13,weight:m.active===c ? .semibold:.regular))
                         HStack(spacing:4) {
-                            if c.ended {Text(c.isLocal ? "已结束":c.retryPending ? "等待重连":"已断开")}
+                            if c.ended {Text(c.isLocal ? tr("Finished"):c.retryPending ? tr("Waiting to reconnect"):tr("Disconnected"))}
                             if c.displayName != c.item.name {
                                 Text(verbatim:c.item.name).truncationMode(.middle)
                             }
                             Spacer(minLength:0)
                             TimelineView(.periodic(from:.now,by:10)) { tick in
-                                Text(SessionIdle.label(tick.date.timeIntervalSince(c.lastAction)))
+                                Text(SessionIdle.label(tick.date.timeIntervalSince(c.lastAction), language:LanguageSettings.shared.current))
                                     .monospacedDigit().fixedSize()
                             }
                         }.font(.caption).foregroundStyle(chrome.quiet).lineLimit(1)
@@ -173,7 +174,7 @@ private struct LiveRow:View {
                     Spacer(minLength:0)
                 }.padding(.vertical,7).frame(minHeight:34).contentShape(Rectangle())
             }.buttonStyle(.plain).help(c.displayName)
-            Tool("xmark",c.isLocal ? "关闭本地终端":c.ended ? "关闭标签":"断开连接"){m.close(c)}
+            Tool("xmark",c.isLocal ? tr("Close Local Terminal"):c.ended ? tr("Close Tab"):tr("Disconnect")){m.close(c)}
                 .opacity(hover || m.active===c ? 1:0)
                 .allowsHitTesting(hover || m.active===c)
         }.padding(.leading,23).padding(.trailing,4)

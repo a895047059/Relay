@@ -53,8 +53,8 @@ enum SSH {
             return environment + #"if [ -n "${ZSH_VERSION-}" ]; then unsetopt EQUALS; fi; "# + "exec tmux attach-session -t =\(q)"
         }
         let check = create
-          ? "if zmx list --short | grep -Fxq -- \(q); then echo '同名会话已存在，请刷新后再打开。'; exit 1; fi; "
-          : "zmx list --short | grep -Fxq -- \(q) || { echo '会话已结束，请返回刷新列表。'; exit 1; }; "
+          ? "if zmx list --short | grep -Fxq -- \(q); then echo \(quote(tr("A session with this name already exists. Refresh and open it."))); exit 1; fi; "
+          : "zmx list --short | grep -Fxq -- \(q) || { echo \(quote(tr("Session ended. Go back and refresh the list."))); exit 1; }; "
         return environment + check + "exec zmx attach \(q)" + (create && codex ? " codex" : "")
     }
     static func args(_ host:Host, _ remote:String?) -> [String] {
@@ -62,13 +62,13 @@ enum SSH {
     }
     static func inspect(_ host:Host) async throws -> Inventory {
         let value=Inventory(try await perform(host, command:probe))
-        guard !value.platform.isEmpty else { throw RemoteFailure("这台主机没有返回会话列表。可以直接打开 SSH。") }
+        guard !value.platform.isEmpty else { throw RemoteFailure(tr("No session list returned. You can still connect via SSH.")) }
         return value
     }
     static func setup(_ host:Host, platform:String) async throws {
         guard ["linux-x86_64","linux-aarch64","macos-aarch64","macos-x86_64"].contains(platform),
               let file = Bundle.main.url(forResource:platform,withExtension:"tar.gz") else {
-            throw RemoteFailure("这台服务器暂不支持内置安装包。")
+            throw RemoteFailure(tr("The bundled installer does not support this server."))
         }
         _ = try await perform(host,command:install,input:file)
     }
@@ -104,20 +104,20 @@ enum SSH {
             let output=String(decoding:bytes,as:UTF8.self)
             guard p.terminationStatus == 0 else {
                 if output.contains("Host key verification") || output.contains("IDENTIFICATION HAS CHANGED") {
-                    throw RemoteFailure("请通过直接连接核对主机指纹，确认可信后再刷新。")
+                    throw RemoteFailure(tr("Connect directly to verify the host fingerprint before refreshing."))
                 }
                 if output.contains("Permission denied") {
-                    throw RemoteFailure("登录失败，请编辑服务器检查用户名、密码或密钥，也可以直接连接。")
+                    throw RemoteFailure(tr("Sign-in failed. Check the username, password or key, or connect directly."))
                 }
-                if output.contains("File exists") { throw RemoteFailure("文件已经存在，请刷新后再试。") }
-                throw RemoteFailure(input == nil ? "暂时无法获取会话。请检查网络、主机地址和登录权限。" : "文件传输失败，请检查网络、写入权限与可用空间。",temporary:input==nil)
+                if output.contains("File exists") { throw RemoteFailure(tr("File already exists. Refresh and try again.")) }
+                throw RemoteFailure(input == nil ? tr("Could not load sessions. Check the network, server address and login permissions.") : tr("Transfer failed. Check the network, write permissions and available space."),temporary:input==nil)
             }
             return output
         }.value
     }
     static func upload(_ host:Host, file:URL,progress:UploadReceipt.Observer?=nil) async throws -> String {
         guard let length=try file.resourceValues(forKeys:[.fileSizeKey]).fileSize else {
-            throw RemoteFailure("无法读取文件大小。")
+            throw RemoteFailure(tr("Could not read file size."))
         }
         let ext = file.pathExtension
         let suffix = ext.count < 12 && !ext.isEmpty && ext.allSatisfy({ $0.isLetter || $0.isNumber }) ? "."+ext : ""
@@ -135,7 +135,7 @@ enum SSH {
         trap - EXIT
         printf '\nR_UPLOAD\t%s\n' "$file"
         """#,input:file,progress:progress)
-        guard let line=result.components(separatedBy:"\n").first(where:{$0.hasPrefix("R_UPLOAD\t")}) else { throw RemoteFailure("未收到远端路径。") }
+        guard let line=result.components(separatedBy:"\n").first(where:{$0.hasPrefix("R_UPLOAD\t")}) else { throw RemoteFailure(tr("No remote path received.")) }
         return String(line.dropFirst(9))
     }
 }
