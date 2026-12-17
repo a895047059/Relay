@@ -1,8 +1,8 @@
 # Relay
 
-[![Relay 宣传片，演示本机测试、远端构建和文件预览](Docs/Media/Relay.webp)](https://github.com/a895047059/Relay/raw/refs/heads/main/Docs/Media/Relay.mp4)
+https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 
-**[下载带配乐的宣传片 · 24 秒 · 1080p](https://github.com/a895047059/Relay/raw/refs/heads/main/Docs/Media/Relay.mp4)**　·　[下载 macOS 版](https://relay.resourse.cn/update/Relay-1.7.12-arm64.dmg)　·　[从源码构建](#从源码构建)　·　[MIT](LICENSE)
+**[下载 MP4 · 24 秒 · 1080p](https://github.com/a895047059/Relay/raw/refs/heads/main/Docs/Media/Relay.mp4)**　·　[静音预览](Docs/Media/Relay.webp)　·　[下载 macOS 版](https://relay.resourse.cn/update/Relay-1.7.12-arm64.dmg)　·　[从源码构建](#从源码构建)　·　[MIT](LICENSE)
 
 Relay 是 Apple Silicon Mac 上的原生终端工作区。把本地 Shell 和 SSH 会话放在同一个侧栏，断线后接回远端的 tmux 或 ZMX 任务，点开输出里的文件路径就能预览和下载。
 
