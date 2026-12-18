@@ -18,16 +18,15 @@ if not (sparkle_dir/"Sparkle.xcframework").exists() or not (sparkle_dir/"VERSION
     (sparkle_dir/"VERSION").write_text("2.11.0")
 term=get('https://codeload.github.com/migueldeicaza/SwiftTerm/tar.gz/a3dd7830c17fb03bb81f21d1f4b3bc8781a965ef','term.tgz','aafffef9bef7eff5a037c336e219786ec611dff1f45e18df345f3831fd20c945')
 d=base/'.build/SwiftTerm'
-if (d/'Sources/SwiftTerm/RelayPrompt.swift').exists() or (
-    (d/'Sources/SwiftTerm/TerminalOptions.swift').exists() and
-    'relayPrompts' in (d/'Sources/SwiftTerm/TerminalOptions.swift').read_text()
-):
+patch_version='v8-weak-render-loop-wake'
+marker=d/'.relay-patch-version'
+if d.exists() and (not marker.exists() or marker.read_text().strip()!=patch_version):
     shutil.rmtree(d)
 d.mkdir(exist_ok=True)
 if not (d/'Sources').exists():
     sp.run(['tar','xzf',str(term),'-C',str(d),'--strip-components=1'],check=True)
 def write(path,data):
-    if path.read_bytes()!=data: path.write_bytes(data)
+    if not path.exists() or path.read_bytes()!=data: path.write_bytes(data)
 write(d/'Package.swift',(base/'Scripts/Term.package').read_bytes())
 # Disable remote OSC 52 in the embedded target. User-initiated Cmd+C/V stay local.
 p=d/'Sources/SwiftTerm/Mac/MacLocalTerminalView.swift'
@@ -69,14 +68,132 @@ patch_width("Terminal.swift",[
 # Give the host the real pointer point. Hover only reads explicit links and one row.
 patch_width("Mac/MacTerminalView.swift",[
     ("    func pointerCursor(at point: NSPoint, modifiers:", "    open func pointerCursor(at point: NSPoint, modifiers:")])
-# Wake the dedicated Metal RenderLoop directly from the PTY parse thread when
-# the terminal is visible and not mid-synchronized-output, avoiding an extra
-# CADisplayLink vsync wait during interactive typing.
+# Wake the dedicated Metal RenderLoop directly from the PTY parse thread using
+# a concrete weak reference box (never a closure inside generic Locked<Value>,
+# which accumulates Swift inout reabstraction thunks until stack overflow).
+# When RenderLoop is already active with a published FrameViewState, skip the
+# redundant CADisplayLink/FrameDriver wakeup to avoid duplicate GPU draws and
+# idle display-link spin after every keystroke.
+patch_width("Apple/RenderLoop.swift",[
+    ("""    /// Asks for one frame. Safe from any thread, including the render thread.
+    func signal () {""",
+     """    /// Asks for one frame only if the loop thread is actively running and unpaused.
+    /// Returns true when the render loop accepted the wake so callers can skip a
+    /// redundant display-link tick.
+    @discardableResult
+    func signalIfActive () -> Bool {
+        let outcome = control.withLock { state -> (active: Bool, shouldWake: Bool) in
+            guard !state.stopped, !state.paused, state.thread != nil else {
+                return (false, false)
+            }
+            state.counters.signals += 1
+            let wasPending = state.pending
+            state.pending = true
+            if wasPending {
+                state.counters.coalesced += 1
+            }
+            return (true, !wasPending)
+        }
+        if outcome.shouldWake {
+            semaphore.signal()
+        }
+        return outcome.active
+    }
+
+    /// Asks for one frame. Safe from any thread, including the render thread.
+    func signal () {""")])
 patch_width("Apple/TerminalRenderOwner.swift",[
+    ("""    func publish (_ viewState: FrameViewState) {
+        state.withLock { $0.latestViewState = viewState }
+    }""",
+     """    func publish (_ viewState: FrameViewState) {
+        state.withLock { $0.latestViewState = viewState }
+    }
+
+    var hasViewState: Bool {
+        state.withLock { $0.latestViewState != nil }
+    }"""),
     ("    private let publishedVisibility = Locked(TerminalVisibility.potentiallyVisible)",
-     "    private let publishedVisibility = Locked(TerminalVisibility.potentiallyVisible)\n    private let wakeRenderLoop = Locked<(@Sendable () -> Void)?>(nil)\n    func setRenderLoopWake(_ wake: (@Sendable () -> Void)?) { wakeRenderLoop.withLock { $0 = wake } }"),
+     """    private struct WeakRenderLoopBox {
+        weak var loop: RenderLoop?
+    }
+    private let publishedVisibility = Locked(TerminalVisibility.potentiallyVisible)
+    private let renderLoopWake = Locked(WeakRenderLoopBox())
+    func setRenderLoopWake(_ loop: RenderLoop?) {
+        renderLoopWake.withLock { $0.loop = loop }
+    }
+    @discardableResult
+    func wakeRenderLoopIfReady() -> Bool {
+        guard publishedVisibility.withLock({ $0 != .notVisible }),
+              mailbox.hasViewState,
+              let loop = renderLoopWake.withLock({ $0.loop }) else {
+            return false
+        }
+        return loop.signalIfActive()
+    }"""),
+    ("""    func feed (bytes: ArraySlice<UInt8>) -> Bool? {
+        feedTransaction { terminal in
+            terminal.feed(buffer: bytes)
+        }
+    }
+
+    /// Feeds one borrowed parser batch. The parse finishes before this method
+    /// returns, so the caller can release the source storage after the call.
+    func feed(borrowedBytes: Span<UInt8>) -> Bool? {
+        feedTransaction { terminal in
+            terminal.feedBorrowed(borrowedBytes)
+        }
+    }
+
+    /// Text variant of ``feed(bytes:)``.
+    func feed (text: String) -> Bool? {
+        feedTransaction { terminal in
+            terminal.feed(text: text)
+        }
+    }
+
+    private func feedTransaction(_ body: (Terminal) -> Void) -> Bool? {""",
+     """    func feed (bytes: ArraySlice<UInt8>) -> Bool? {
+        feedTransaction { terminal in
+            terminal.feed(buffer: bytes)
+        }?.active
+    }
+
+    /// Feeds one borrowed parser batch. The parse finishes before this method
+    /// returns, so the caller can release the source storage after the call.
+    func feed(borrowedBytes: Span<UInt8>) -> Bool? {
+        feedTransaction { terminal in
+            terminal.feedBorrowed(borrowedBytes)
+        }?.active
+    }
+
+    /// Feeds one parser batch and reports whether the dedicated Metal RenderLoop
+    /// was woken directly (so the caller can skip a redundant FrameDriver tick).
+    func feedAndWake (bytes: ArraySlice<UInt8>) -> Bool {
+        feedTransaction { terminal in
+            terminal.feed(buffer: bytes)
+        }?.woke == true
+    }
+
+    /// Borrowed-span variant of ``feedAndWake(bytes:)``.
+    func feedAndWake(borrowedBytes: Span<UInt8>) -> Bool {
+        feedTransaction { terminal in
+            terminal.feedBorrowed(borrowedBytes)
+        }?.woke == true
+    }
+
+    /// Text variant of ``feed(bytes:)``.
+    func feed (text: String) -> Bool? {
+        feedTransaction { terminal in
+            terminal.feed(text: text)
+        }?.active
+    }
+
+    private func feedTransaction(_ body: (Terminal) -> Void) -> (active: Bool, woke: Bool)? {"""),
     ("        applySynchronizedOutputWatchdogUpdate(result.update, timeout: result.timeout)\n        return result.active",
-     "        applySynchronizedOutputWatchdogUpdate(result.update, timeout: result.timeout)\n        if !result.active, publishedVisibility.withLock({ $0 != .notVisible }) {\n            wakeRenderLoop.withLock { $0 }?()\n        }\n        return result.active"),
+     """        applySynchronizedOutputWatchdogUpdate(result.update, timeout: result.timeout)
+        let woke = !result.active && wakeRenderLoopIfReady()
+        return (result.active, woke)"""),
     ("""    func visibleRowsText(_ rows: Range<Int>) -> [String] {
         guard let terminal = currentSession()?.terminal else { return [] }""",
      """    func visibleTailNonEmptyText(limit: Int) -> [String] {
@@ -102,15 +219,102 @@ patch_width("Apple/TerminalRenderOwner.swift",[
     func visibleRowsText(_ rows: Range<Int>) -> [String] {
         guard let terminal = currentSession()?.terminal else { return [] }""")])
 patch_width("Apple/AppleTerminalView.swift",[
+    ("""    func startRenderLoopIfNeeded () {
+        guard usesMetalLayerSurfaceSetting, metalView?.needsExternalDrawCall == true,
+              renderLoop == nil else {
+            return
+        }""",
+     """    func startRenderLoopIfNeeded () {
+        guard usesMetalLayerSurfaceSetting, metalView?.needsExternalDrawCall == true,
+              renderLoop == nil else {
+            return
+        }
+#if os(macOS)
+        guard window != nil || !suspendsRenderingWhenNotVisible else {
+            return
+        }
+#endif"""),
     ("        renderLoopStorage = loop\n        viewStateLock.unlock()\n        loop.start()",
-     "        renderLoopStorage = loop\n        viewStateLock.unlock()\n        renderOwner.setRenderLoopWake { [weak loop] in loop?.signal() }\n        loop.start()"),
+     "        renderLoopStorage = loop\n        viewStateLock.unlock()\n        if let initialViewState = captureFrameViewState() {\n            publishFrameViewState(initialViewState)\n        }\n        renderOwner.setRenderLoopWake(loop)\n        loop.start()"),
     ("        renderLoopStorage = nil\n        viewStateLock.unlock()\n        loop?.invalidate()",
      "        renderLoopStorage = nil\n        viewStateLock.unlock()\n        renderOwner.setRenderLoopWake(nil)\n        loop?.invalidate()"),
     ("    public nonisolated func visibleRowsText(_ rows: Range<Int>) -> [String] {\n        renderOwner.visibleRowsText(rows)\n    }",
      "    public nonisolated func visibleTailNonEmptyText(limit: Int) -> [String] {\n        renderOwner.visibleTailNonEmptyText(limit: limit)\n    }\n\n    public nonisolated func visibleRowsText(_ rows: Range<Int>) -> [String] {\n        renderOwner.visibleRowsText(rows)\n    }")])
-# Reuse the IME marked-text overlay view instead of destroying/recreating an
-# NSTextView on every Chinese commit, and coalesce terminal lock reads.
+patch_width("Mac/MacLocalTerminalView.swift",[
+    ("""    func dataReceived(slice: ArraySlice<UInt8>) {
+        frameSignal.markDirty()
+        let parse = Profiling.begin(.ioParse, "bytes=%d", slice.count)
+        _ = renderOwner.feed(bytes: slice)
+        parse.end()
+        diagnosticsState.withLock { diagnostics in
+            diagnostics.bytesFed += slice.count
+            diagnostics.batches += 1
+        }
+        outputHandler.call()
+        frameSignal.markDirty()
+    }
+
+    func dataReceivedBorrowed(_ bytes: Span<UInt8>) {
+        frameSignal.markDirty()
+        let parse = Profiling.begin(.ioParse, "bytes=%d", bytes.count)
+        _ = renderOwner.feed(borrowedBytes: bytes)
+        parse.end()
+        diagnosticsState.withLock { diagnostics in
+            diagnostics.bytesFed += bytes.count
+            diagnostics.batches += 1
+        }
+        outputHandler.call()
+        frameSignal.markDirty()
+    }""",
+     """    func dataReceived(slice: ArraySlice<UInt8>) {
+        let parse = Profiling.begin(.ioParse, "bytes=%d", slice.count)
+        let woke = renderOwner.feedAndWake(bytes: slice)
+        parse.end()
+        diagnosticsState.withLock { diagnostics in
+            diagnostics.bytesFed += slice.count
+            diagnostics.batches += 1
+        }
+        outputHandler.call()
+        if !woke {
+            frameSignal.markDirty()
+        }
+    }
+
+    func dataReceivedBorrowed(_ bytes: Span<UInt8>) {
+        let parse = Profiling.begin(.ioParse, "bytes=%d", bytes.count)
+        let woke = renderOwner.feedAndWake(borrowedBytes: bytes)
+        parse.end()
+        diagnosticsState.withLock { diagnostics in
+            diagnostics.bytesFed += bytes.count
+            diagnostics.batches += 1
+        }
+        outputHandler.call()
+        if !woke {
+            frameSignal.markDirty()
+        }
+    }""")])
+# Reuse the IME marked-text overlay view and bounded glyph advance cache instead
+# of destroying/recreating an NSTextView on every Chinese commit, and coalesce
+# terminal lock reads.
 patch_width("Mac/MacTerminalView.swift",[
+    ("""            let frameSignal = frameDriver.signal
+            renderer.requestRedraw = { frameSignal.markDirty() }""",
+     """            let frameSignal = frameDriver.signal
+            renderer.requestRedraw = { [weak owner = renderOwner] in
+                guard let owner else { return }
+                if !owner.wakeRenderLoopIfReady() {
+                    frameSignal.markDirty()
+                }
+            }"""),
+    ("""            let frameSignal = frameDriver.signal
+            newRenderer.requestRedraw = { frameSignal.markDirty() }""",
+     """            let frameSignal = frameDriver.signal
+            newRenderer.requestRedraw = { [weak owner = renderOwner] in
+                guard let owner else { return }
+                if !owner.wakeRenderLoopIfReady() {
+                    frameSignal.markDirty()
+                }
+            }"""),
     ("""        guard let markedTextStorage, markedTextStorage.length > 0 else {
             markedTextOverlay?.removeFromSuperview()
             markedTextOverlay = nil
@@ -128,16 +332,51 @@ patch_width("Mac/MacTerminalView.swift",[
                 existing.isHidden = true
                 existing.string = ""
             }
-            markedTextAdvanceCache = nil
             markedTextFirstLineRect = nil
             return
         }
 
         let overlay: DictationOverlayTextView
         if let existing = markedTextOverlay {
-            if existing.isHidden { existing.isHidden = false }
+            if existing.isHidden {
+                addSubview(existing, positioned: .above, relativeTo: nil)
+                existing.isHidden = false
+            }
             overlay = existing
         } else {"""),
+    ("""            addSubview(tv, positioned: .above, relativeTo: nil)
+            markedTextOverlay = tv
+            overlay = tv
+        }
+
+        // Match the background of the cell under the caret so the overlay blends
+        // in with the row it covers. TUIs such as Codex paint their input line
+        // with an explicit background; the terminal's default background would
+        // show up there as a dark band. Falls back to `effectiveNativeBackgroundColor`
+        // (typically `NSColor.windowBackgroundColor` when the host has called
+        // `configureNativeColors()`) when the cell carries no color of its own.
+        let caretColors = markedTextColorsAtCaret()
+        overlay.overlayBackgroundColor = caretColors.background
+        overlay.coverEnd = { [weak self] textEnd in
+            self?.markedTextCoverEnd(textEnd: textEnd) ?? textEnd
+        }""",
+     """            tv.coverEnd = { [weak self] textEnd in
+                self?.markedTextCoverEnd(textEnd: textEnd) ?? textEnd
+            }
+            addSubview(tv, positioned: .above, relativeTo: nil)
+            markedTextOverlay = tv
+            overlay = tv
+        }
+
+        let caretColors = markedTextColorsAtCaret()
+        overlay.overlayBackgroundColor = caretColors.background"""),
+    ("""                if cacheable {
+                    advances[substring] = advance
+                }""",
+     """                if cacheable {
+                    if advances.count >= 256 { advances.removeAll(keepingCapacity: true) }
+                    advances[substring] = advance
+                }"""),
     ("""        let cols = withTerminal { $0.cols }
         let overlayWidth = CGFloat(max(1, cols)) * cellDimension.width
         // Use `caretFrame`, not `caretView.frame`: Metal draws the cursor
@@ -177,3 +416,4 @@ patch_width("Mac/MacTerminalView.swift",[("    func calculateMouseHit (with even
     }
 
     func calculateMouseHit (with event: NSEvent)""")])
+write(marker,(patch_version+'\n').encode())

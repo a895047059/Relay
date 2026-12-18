@@ -10,11 +10,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/a895047059/Relay/releases/download/v1.8.3/Relay-1.8.3-arm64.dmg"><img src="../Brand/Download-de.png" height="46" alt="Für Mac laden (DMG)"></a>
+  <a href="https://github.com/a895047059/Relay/releases/download/v1.8.4/Relay-1.8.4-arm64.dmg"><img src="../Brand/Download-de.png" height="46" alt="Für Mac laden (DMG)"></a>
 </p>
 
 <p align="center">
-  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.8.3">v1.8.3</a> · <a href="https://relay.resourse.cn/update/Relay-1.8.3-arm64.dmg">Alternativer Download</a> · <a href="../../LICENSE">MIT</a>
+  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.8.4">v1.8.4</a> · <a href="https://relay.resourse.cn/update/Relay-1.8.4-arm64.dmg">Alternativer Download</a> · <a href="../../LICENSE">MIT</a>
 </p>
 
 https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
@@ -25,7 +25,7 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 
 ## Relay installieren
 
-**[Für Mac laden · DMG](https://github.com/a895047059/Relay/releases/download/v1.8.3/Relay-1.8.3-arm64.dmg)** · [Alternativer Download](https://relay.resourse.cn/update/Relay-1.8.3-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.8.3/Relay-1.8.3-arm64.dmg.sha256)
+**[Für Mac laden · DMG](https://github.com/a895047059/Relay/releases/download/v1.8.4/Relay-1.8.4-arm64.dmg)** · [Alternativer Download](https://relay.resourse.cn/update/Relay-1.8.4-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.8.4/Relay-1.8.4-arm64.dmg.sha256)
 
 Öffne das Image und ziehe **Relay** in den Ordner **Programme**. Relay startet auf Englisch. Unter **⌘,** → **Language** kannst du zwischen zehn Sprachen wechseln, ohne deine Terminals zu schließen. Die Demo ist auf vereinfachtem Chinesisch.
 
@@ -35,11 +35,11 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 <summary>SHA-256-Prüfsumme des Downloads vergleichen</summary>
 
 ```sh
-shasum -a 256 ~/Downloads/Relay-1.8.3-arm64.dmg
+shasum -a 256 ~/Downloads/Relay-1.8.4-arm64.dmg
 ```
 
 ```text
-93263bb6ab4f4401d7fd58652e65d76331a5c280f94afe33f024aba0e6054eab
+0dee6f85789930cbba91f3e2aae02af7c0b3b22236b12164fdb56047238c1f89
 ```
 
 </details>
