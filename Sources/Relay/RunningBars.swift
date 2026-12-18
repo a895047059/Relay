@@ -32,4 +32,12 @@ enum SessionIdle {
         if hours>0 {return language.text("Idle {0}h", [hours])+(minutes%60==0 ? "":language.text(" {0}m", [minutes%60]))}
         return language.text("Idle {0}m", [minutes])
     }
+    static func compact(_ elapsed:TimeInterval, language:RelayLanguage = .simplified)->String {
+        let minutes=Int(max(0,elapsed)/60)
+        if minutes==0 {return language.text("now")}
+        let hours=minutes/60
+        if hours>=24 {return language.text("{0}d", [hours/24])}
+        if hours>0 {return language.text("{0}h", [hours])}
+        return language.text("{0}m", [minutes])
+    }
 }

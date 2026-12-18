@@ -10,11 +10,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/a895047059/Relay/releases/download/v1.8.0/Relay-1.8.0-arm64.dmg"><img src="../Brand/Download-es.png" height="46" alt="Descargar para Mac (DMG)"></a>
+  <a href="https://github.com/a895047059/Relay/releases/download/v1.8.1/Relay-1.8.1-arm64.dmg"><img src="../Brand/Download-es.png" height="46" alt="Descargar para Mac (DMG)"></a>
 </p>
 
 <p align="center">
-  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.8.0">v1.8.0</a> · <a href="https://relay.resourse.cn/update/Relay-1.8.0-arm64.dmg">Descarga alternativa</a> · <a href="../../LICENSE">MIT</a>
+  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.8.1">v1.8.1</a> · <a href="https://relay.resourse.cn/update/Relay-1.8.1-arm64.dmg">Descarga alternativa</a> · <a href="../../LICENSE">MIT</a>
 </p>
 
 https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
@@ -25,7 +25,7 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 
 ## Instalar Relay
 
-**[Descargar para Mac · DMG](https://github.com/a895047059/Relay/releases/download/v1.8.0/Relay-1.8.0-arm64.dmg)** · [Descarga alternativa](https://relay.resourse.cn/update/Relay-1.8.0-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.8.0/Relay-1.8.0-arm64.dmg.sha256)
+**[Descargar para Mac · DMG](https://github.com/a895047059/Relay/releases/download/v1.8.1/Relay-1.8.1-arm64.dmg)** · [Descarga alternativa](https://relay.resourse.cn/update/Relay-1.8.1-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.8.1/Relay-1.8.1-arm64.dmg.sha256)
 
 Abre la imagen de disco y arrastra **Relay** a **Aplicaciones**. Relay se inicia en inglés. Pulsa **⌘,** y elige uno de los diez idiomas en **Language** sin cerrar los terminales. El vídeo está en chino simplificado.
 
@@ -35,11 +35,11 @@ Abre la imagen de disco y arrastra **Relay** a **Aplicaciones**. Relay se inicia
 <summary>Comprobar el hash SHA-256 de la descarga</summary>
 
 ```sh
-shasum -a 256 ~/Downloads/Relay-1.8.0-arm64.dmg
+shasum -a 256 ~/Downloads/Relay-1.8.1-arm64.dmg
 ```
 
 ```text
-6fd29e1c2b9d377d39fbaa4ec4c53236aae3b08668617bd798d751944fda1664
+121a9ddb5a19ab94ea02700334d15b6618316b4be4223cbbb4461db5546a70fb
 ```
 
 </details>

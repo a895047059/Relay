@@ -10,11 +10,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/a895047059/Relay/releases/download/v1.8.0/Relay-1.8.0-arm64.dmg"><img src="../Brand/Download-ru.png" height="46" alt="Скачать для Mac (DMG)"></a>
+  <a href="https://github.com/a895047059/Relay/releases/download/v1.8.1/Relay-1.8.1-arm64.dmg"><img src="../Brand/Download-ru.png" height="46" alt="Скачать для Mac (DMG)"></a>
 </p>
 
 <p align="center">
-  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.8.0">v1.8.0</a> · <a href="https://relay.resourse.cn/update/Relay-1.8.0-arm64.dmg">Зеркало загрузки</a> · <a href="../../LICENSE">MIT</a>
+  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.8.1">v1.8.1</a> · <a href="https://relay.resourse.cn/update/Relay-1.8.1-arm64.dmg">Зеркало загрузки</a> · <a href="../../LICENSE">MIT</a>
 </p>
 
 https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
@@ -25,7 +25,7 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 
 ## Установка Relay
 
-**[Скачать для Mac · DMG](https://github.com/a895047059/Relay/releases/download/v1.8.0/Relay-1.8.0-arm64.dmg)** · [Зеркало загрузки](https://relay.resourse.cn/update/Relay-1.8.0-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.8.0/Relay-1.8.0-arm64.dmg.sha256)
+**[Скачать для Mac · DMG](https://github.com/a895047059/Relay/releases/download/v1.8.1/Relay-1.8.1-arm64.dmg)** · [Зеркало загрузки](https://relay.resourse.cn/update/Relay-1.8.1-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.8.1/Relay-1.8.1-arm64.dmg.sha256)
 
 Откройте образ диска и перетащите **Relay** в папку «Программы». По умолчанию интерфейс на английском. Нажмите **⌘,** и выберите один из десяти языков в меню **Language**. Терминалы останутся подключёнными. Язык видео — упрощённый китайский.
 
@@ -35,11 +35,11 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 <summary>Сверить контрольную сумму SHA-256</summary>
 
 ```sh
-shasum -a 256 ~/Downloads/Relay-1.8.0-arm64.dmg
+shasum -a 256 ~/Downloads/Relay-1.8.1-arm64.dmg
 ```
 
 ```text
-6fd29e1c2b9d377d39fbaa4ec4c53236aae3b08668617bd798d751944fda1664
+121a9ddb5a19ab94ea02700334d15b6618316b4be4223cbbb4461db5546a70fb
 ```
 
 </details>
