@@ -10,11 +10,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/a895047059/Relay/releases/download/v1.8.1/Relay-1.8.1-arm64.dmg"><img src="../Brand/Download-zh-TW.png" height="46" alt="下載 Mac 版 (DMG)"></a>
+  <a href="https://github.com/a895047059/Relay/releases/download/v1.8.2/Relay-1.8.2-arm64.dmg"><img src="../Brand/Download-zh-TW.png" height="46" alt="下載 Mac 版 (DMG)"></a>
 </p>
 
 <p align="center">
-  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.8.1">v1.8.1</a> · <a href="https://relay.resourse.cn/update/Relay-1.8.1-arm64.dmg">備用下載</a> · <a href="../../LICENSE">MIT</a>
+  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.8.2">v1.8.2</a> · <a href="https://relay.resourse.cn/update/Relay-1.8.2-arm64.dmg">備用下載</a> · <a href="../../LICENSE">MIT</a>
 </p>
 
 https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
@@ -25,7 +25,7 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 
 ## 安裝 Relay
 
-**[下載 Mac 版 · DMG](https://github.com/a895047059/Relay/releases/download/v1.8.1/Relay-1.8.1-arm64.dmg)** · [備用下載](https://relay.resourse.cn/update/Relay-1.8.1-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.8.1/Relay-1.8.1-arm64.dmg.sha256)
+**[下載 Mac 版 · DMG](https://github.com/a895047059/Relay/releases/download/v1.8.2/Relay-1.8.2-arm64.dmg)** · [備用下載](https://relay.resourse.cn/update/Relay-1.8.2-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.8.2/Relay-1.8.2-arm64.dmg.sha256)
 
 打開磁碟映像檔，將 **Relay** 拖入「應用程式」。預設介面為英文。按 **⌘,** 開啟設定，在 **Language** 中選擇「繁體中文」等 10 種語言之一，切換時終端機會保持連線。示範影片為簡體中文。
 
@@ -35,11 +35,11 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 <summary>比對安裝檔的 SHA-256 雜湊值</summary>
 
 ```sh
-shasum -a 256 ~/Downloads/Relay-1.8.1-arm64.dmg
+shasum -a 256 ~/Downloads/Relay-1.8.2-arm64.dmg
 ```
 
 ```text
-121a9ddb5a19ab94ea02700334d15b6618316b4be4223cbbb4461db5546a70fb
+3f99f7882d395f2fddd8e47b84cea4cc1caa24e205869ad3c6f871214b29fc00
 ```
 
 </details>

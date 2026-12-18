@@ -35,4 +35,29 @@ final class UploadMeterTests:XCTestCase {
         await Task.yield()
         XCTAssertNil(meter.percent)
     }
+
+    @MainActor func testDelayedUploadShowsProgressAndClearsAfterCompletion() async throws {
+        let meter=UploadMeter()
+        func waitUntil(_ condition:@MainActor ()->Bool,timeout:Duration = .seconds(1.5)) async -> Bool {
+            let deadline=ContinuousClock.now+timeout
+            while !condition() {
+                if ContinuousClock.now>=deadline {return false}
+                try? await Task.sleep(for:.milliseconds(20))
+            }
+            return true
+        }
+        let report=meter.begin()
+        report(42)
+        XCTAssertNil(meter.percent)
+        let shown=await waitUntil {meter.percent==42}
+        XCTAssertTrue(shown,"UploadMeter should show initial progress after delay")
+        report(30)
+        report(65)
+        let advanced=await waitUntil {meter.percent==65}
+        XCTAssertTrue(advanced,"UploadMeter should advance after becoming visible and ignore regressions")
+        meter.finish(success:true)
+        XCTAssertEqual(meter.percent,100)
+        let cleared=await waitUntil {meter.percent==nil}
+        XCTAssertTrue(cleared,"UploadMeter should clear after completion animation")
+    }
 }

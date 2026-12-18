@@ -241,7 +241,6 @@ enum Sheet: String,Identifiable {
         consoles.removeAll{$0.id==c.id}
         let restartCreation=c.requestedCreation && !c.started
         c.stop();open(h,c.item,create:restartCreation,codex:restartCreation && c.requestedCodex)
-        if let next=active,next.item==c.item,next.editor==nil {next.editor=c.editor;next.nativeInput=c.nativeInput}
     }
     func jump(_ number:Int) {
         let ordered=openServers().flatMap(\.sessions)

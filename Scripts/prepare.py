@@ -18,6 +18,11 @@ if not (sparkle_dir/"Sparkle.xcframework").exists() or not (sparkle_dir/"VERSION
     (sparkle_dir/"VERSION").write_text("2.11.0")
 term=get('https://codeload.github.com/migueldeicaza/SwiftTerm/tar.gz/a3dd7830c17fb03bb81f21d1f4b3bc8781a965ef','term.tgz','aafffef9bef7eff5a037c336e219786ec611dff1f45e18df345f3831fd20c945')
 d=base/'.build/SwiftTerm'
+if (d/'Sources/SwiftTerm/RelayPrompt.swift').exists() or (
+    (d/'Sources/SwiftTerm/TerminalOptions.swift').exists() and
+    'relayPrompts' in (d/'Sources/SwiftTerm/TerminalOptions.swift').read_text()
+):
+    shutil.rmtree(d)
 d.mkdir(exist_ok=True)
 if not (d/'Sources').exists():
     sp.run(['tar','xzf',str(term),'-C',str(d),'--strip-components=1'],check=True)
@@ -61,48 +66,6 @@ patch_width("Terminal.swift",[
      "let width = (value >= 0x20 && value < 0x7F) || options.narrowTrigram(value) ? 1 : UnicodeWidthData.columnWidth(value)"),
     ("chWidth = UnicodeUtil.columnWidth(rune: decoded)",
      "chWidth = options.narrowTrigram(decoded.value) ? 1 : UnicodeUtil.columnWidth(rune: decoded)")])
-# Provide a bounded cursor sample without copying a screen of styled cells.
-prompt=d/'Sources/SwiftTerm/RelayPrompt.swift'
-if not prompt.exists(): prompt.touch()
-write(prompt,(base/'Scripts/TermPrompt.swift').read_bytes())
-patch_width("TerminalOptions.swift",[("public var initialBidiState: BidiPresentationState",
-    "public var initialBidiState: BidiPresentationState\n    public var relayPrompts = false\n    public var relayTmux = false")])
-patch_width("Apple/TerminalRenderOwner.swift",[("    func stateSnapshot() -> TerminalViewStateSnapshot {","""    func relayPromptState() -> RelayPromptState {
-        guard let t = currentSession()?.terminal else {return .absent}
-        return t.terminalLock.withLock {
-            if t.synchronizedOutputActive {return .refreshing}
-            guard let prompt=t.relayPrompt() else {return .absent}
-            return .ready(row:prompt.row,rows:prompt.rows)
-        }
-    }
-
-    func stateSnapshot() -> TerminalViewStateSnapshot {""")])
-patch_width("Apple/AppleTerminalView.swift",[("    public nonisolated func terminalStateSnapshot() -> TerminalViewStateSnapshot {","""    public nonisolated func relayPromptState() -> RelayPromptState {
-        renderOwner.relayPromptState()
-    }
-
-    public nonisolated func relayPromptSample() -> (row:Int, rows:Int)? {
-        guard case let .ready(row,rows) = relayPromptState() else {return nil}
-        return (row,rows)
-    }
-
-    public nonisolated func terminalStateSnapshot() -> TerminalViewStateSnapshot {""")])
-patch_width("Apple/TerminalSnapshot.swift",[
-    ("        let visibleCount = max(0, min(buffer.rows, buffer.lines.count - firstRow))","""        var relayInputBand: Int?
-        let visibleCount = max(0, min(buffer.rows, buffer.lines.count - firstRow))"""),
-    ("""                anyContentChanged = true
-                destination.line.copyForSnapshot(from: source, arena: snapshotArena)
-                destination.recordSource(source)""","""                anyContentChanged = true
-                destination.line.copyForSnapshot(from: source, arena: snapshotArena)
-                if terminal.options.relayPrompts, source.count > 0, case .trueColor = source[0].attribute.bg {
-                    if relayInputBand == nil {
-                        relayInputBand = terminal.relayPrompt().map { buffer.yBase + $0.row } ?? -1
-                    }
-                    if let anchor = relayInputBand, absoluteRow < anchor - 1 {
-                        terminal.relayHistory(destination.line, buffer:buffer, at:absoluteRow, anchor:anchor)
-                    }
-                }
-                destination.recordSource(source)""")])
 # Give the host the real pointer point. Hover only reads explicit links and one row.
 patch_width("Mac/MacTerminalView.swift",[
     ("    func pointerCursor(at point: NSPoint, modifiers:", "    open func pointerCursor(at point: NSPoint, modifiers:")])

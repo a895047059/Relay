@@ -9,7 +9,7 @@ final class TerminalSurround:NSView {
         guard let console, console.terminal.superview === self,
               bounds.width > 150, bounds.height > 72 else {return}
         let inner=backingAlignedRect(bounds.insetBy(dx:14,dy:12),options:.alignAllEdgesNearest)
-        if console.terminal.frame != inner { console.terminal.frame=inner;syncPrompt() }
+        if console.terminal.frame != inner { console.terminal.frame=inner }
     }
     private var preparationPending=false
     private var needsFocus=true
@@ -24,7 +24,6 @@ final class TerminalSurround:NSView {
                   self.bounds.width>150,self.bounds.height>72,!c.ended else {return}
             self.fitTerminal()
             c.launch()
-            self.syncPrompt()
             if self.needsFocus && c.started { self.needsFocus=false; c.focus() }
         }
     }
@@ -57,8 +56,6 @@ final class TerminalSurround:NSView {
     private func route(_ event:NSEvent)->NSEvent? {
         guard let window,event.window === window,window.attachedSheet == nil,
               let c=console,c.surround === self,c.terminal.superview === self else {return event}
-        if event.type != .keyDown,let box=c.editor,!box.isHidden,box.superview === self,
-           box.frame.contains(convert(event.locationInWindow,from:nil)) {return event}
         if event.type == .scrollWheel || event.type == .rightMouseDown {
             if event.momentumPhase.isEmpty && c.terminal.frame.contains(convert(event.locationInWindow,from:nil)) {
                 c.recordAction()
@@ -75,15 +72,9 @@ final class TerminalSurround:NSView {
             }
             return event
         }
-        if let editor=c.editor,editor.editing,!editor.text.hasMarkedText(),event.keyCode==53,
-           event.modifierFlags.intersection([.shift,.command,.option,.control]) == .control {
-            if !event.isARepeat {back?()}
-            return nil
-        }
         guard window.firstResponder === c.terminal else {return event}
         c.inputRevision &+= 1
         c.acknowledge()
-        if beginDraft(event,c) {return nil}
         let selected=c.frameSelected
         if selected {c.frameSelected=false}
         let flags=event.modifierFlags.intersection([.shift,.command,.option,.control])

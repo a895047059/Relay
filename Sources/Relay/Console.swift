@@ -44,10 +44,6 @@ import SwiftTerm
     @Published var connected = false
     @Published var localSelection = false
     @Published var info = ""
-    var editor:PromptEditor?
-    var promptTheme=TerminalTheme.saved()
-    @Published var nativeInput=false
-    @Published var promptVisible=false
     var files:FileWindow?
     var reportedDirectory=""
     let uploadMeter=UploadMeter()
@@ -97,8 +93,6 @@ import SwiftTerm
         else {command=SSH.command(item,create:create,codex:codex)}
         var options=TerminalOptions(scrollback:10000,regionalIndicatorWidth:item.kind == .tmux ? .narrow:.wide)
         options.legacyTrigramWidth = item.kind == .tmux && item.legacySymbols
-        options.relayPrompts = localShell != nil || item.kind != .plain
-        options.relayTmux = item.kind == .tmux
         terminal = RelayTerminal(frame:CGRect(x:0,y:0,width:800,height:540),font:.monospacedSystemFont(ofSize:14,weight:lettering.weight),options:options)
         super.init()
         terminal.fontSmoothing=lettering == .soft
@@ -146,7 +140,6 @@ import SwiftTerm
                     self.waiting=false;self.connected=true
                     if self.requestedCreation {await self.identifyCreatedSession()}
                 }
-                self.surround?.syncPrompt()
                 if self.sampleAgain {self.sampleAgain=false;self.scheduleRead()}
             }
         }
@@ -170,17 +163,14 @@ import SwiftTerm
         fontSize=size;lettering=next
         terminal.fontSmoothing=next == .soft
         terminal.font = .monospacedSystemFont(ofSize:size,weight:next.weight)
-        surround?.syncPrompt()
     }
     @Published var frameSelected=false
     var dark=false
     weak var surround: TerminalSurround?
     func frameFocus() { surround?.selectFrame() }
     func apply(_ theme:TerminalTheme,contrast:Bool) {
-        promptTheme=theme
         dark=theme.dark
         theme.install(terminal,improve:contrast)
-        surround?.syncPrompt()
     }
     func focus() {
         if frameSelected {frameSelected=false}
@@ -249,7 +239,6 @@ import SwiftTerm
     func toggleSelect() {
         localSelection.toggle()
         terminal.allowMouseReporting = !localSelection
-        surround?.syncPrompt()
         focus()
     }
     func upload(_ url:URL) {
@@ -328,9 +317,6 @@ struct TerminalPanel: NSViewRepresentable {
     func updateNSView(_ nsView:NSView,context:Context) {
         console.resizeFont(size)
         (nsView as? TerminalSurround)?.prepareTerminal()
-        if console.ended || console.localSelection || console.nativeInput {
-            (nsView as? TerminalSurround)?.syncPrompt()
-        }
     }
     func sizeThatFits(_ proposal:ProposedViewSize,nsView:NSView,context:Context) -> CGSize? {
         proposal.replacingUnspecifiedDimensions(by:CGSize(width:760,height:500))

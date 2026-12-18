@@ -85,7 +85,7 @@ extension Workspace {
 }
 
 extension Console {
-    func insertLocal(_ payload:PastePayload,draft:DraftFiles?) {
+    func insertLocal(_ payload:PastePayload) {
         let revision=inputRevision
         sending=true;info="";pendingPaths=nil
         Task { [weak self] in
@@ -93,10 +93,6 @@ extension Console {
                 let paths=try await Task.detached(priority:.userInitiated) {try LocalShell.attachment(payload)}.value
                 guard let self,!ended else {return}
                 sending=false
-                if let draft {
-                    draft.add(paths,payload:payload,local:true)
-                    return
-                }
                 pendingPaths=paths.joined(separator:" ")+" "
                 if inputRevision==revision,terminal.window?.isKeyWindow==true,terminal.window?.firstResponder===terminal,
                    terminal.window?.attachedSheet==nil,!frameSelected,!terminal.hasMarkedText() {

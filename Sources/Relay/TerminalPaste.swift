@@ -69,11 +69,6 @@ final class RelayTerminal:LocalProcessTerminalView {
             super.requestOpenLink(source:source,request:request)
         }
     }
-    override func scrolled(source:TerminalView,position:Double) {
-        super.scrolled(source:source,position:position)
-        guard let owner,owner.editor != nil,owner.promptVisible || position==1 || position==0 else {return}
-        owner.surround?.syncPrompt()
-    }
     func copySelection(to board:NSPasteboard)->Bool {
         guard let text=getSelection(),!text.isEmpty else {return false}
         board.clearContents()
@@ -94,9 +89,6 @@ final class RelayTerminal:LocalProcessTerminalView {
     }
     override func performDragOperation(_ sender:NSDraggingInfo)->Bool {
         guard let owner,draggingEntered(sender) == .copy,!hasMarkedText() else {return false}
-        if owner.promptVisible,let editor=owner.editor,let payload=TerminalClipboard.read(sender.draggingPasteboard,preferImage:true) {
-            editor.attach(payload);return true
-        }
         owner.focus()
         owner.recordAction()
         return owner.pasteAttachment(sender.draggingPasteboard,preferImage:true)
@@ -116,10 +108,10 @@ extension Console {
         }
         receive(.files(urls),confirm:true)
     }
-    func receive(_ payload:PastePayload,confirm:Bool=false,draft:DraftFiles?=nil) {
+    func receive(_ payload:PastePayload,confirm:Bool=false) {
         guard connected,!ended else {info=tr("Wait for the connection before pasting files.");return}
         guard !sending else {NSSound.beep();return}
-        if isLocal {insertLocal(payload,draft:draft);return}
+        if isLocal {insertLocal(payload);return}
         if case let .files(files)=payload,confirm || files.contains(where:{ $0.hasDirectoryPath || (try? $0.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) != false }) {
             guard let w=terminal.window else {return}
             let alert=NSAlert()
@@ -130,17 +122,17 @@ extension Console {
             alert.addButton(withTitle:tr("Upload"))
             alert.beginSheetModal(for:w){ [weak self] response in
                 guard response == .alertSecondButtonReturn,let self,!self.ended else {return}
-                if draft==nil {self.focus()}
-                self.transfer(payload,allowFolders:true,draft:draft)
+                self.focus()
+                self.transfer(payload,allowFolders:true)
             }
             return
         }
-        transfer(payload,draft:draft)
+        transfer(payload)
     }
-    private func transfer(_ payload:PastePayload,allowFolders:Bool=false,draft:DraftFiles?=nil) {
+    private func transfer(_ payload:PastePayload,allowFolders:Bool=false) {
         guard !sending,!ended else {return}
         sending=true
-        if draft==nil {pendingPaths=nil}
+        pendingPaths=nil
         info=""
         let progress=uploadMeter.begin()
         let generation=inputRevision
@@ -151,7 +143,6 @@ extension Console {
                 guard let self,!ended else {return}
                 uploadMeter.finish(success:true)
                 sending=false
-                if let draft {draft.add(paths,payload:payload);return}
                 pendingPaths=paths.joined(separator:" ")+" "
                 if inputRevision==generation,terminal.window?.isKeyWindow==true,
                    terminal.window?.firstResponder===terminal,terminal.window?.attachedSheet==nil,

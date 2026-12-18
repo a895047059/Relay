@@ -6,7 +6,7 @@ Relay is a native macOS terminal workspace for Apple Silicon. SwiftUI and AppKit
 
 ## Change the language
 
-Press **⌘,** to open **Settings**. Next to the globe, choose **Language**. English is the default. You can also choose 简体中文, 繁體中文, 日本語, 한국어, Deutsch, Français, Español, Português (Brasil) or Русский. Relay remembers your choice on this Mac. Switching languages keeps your active shells and drafts in place. It leaves commands, terminal output, filenames and server names unchanged. macOS dialogs may follow the system language.
+Press **⌘,** to open **Settings**. Next to the globe, choose **Language**. English is the default. You can also choose 简体中文, 繁體中文, 日本語, 한국어, Deutsch, Français, Español, Português (Brasil) or Русский. Relay remembers your choice on this Mac. Switching languages keeps your active shells in place. It leaves commands, terminal output, filenames and server names unchanged. macOS dialogs may follow the system language.
 
 ## Choose the right kind of session
 
@@ -56,14 +56,14 @@ After a network interruption or wake, Relay attempts to reattach. If it stops tr
 
 Hold Shift while selecting text in tmux. Control-C copies a local selection if there is one. Without a selection it can interrupt the running program. If the clipboard holds text and an image, Command-V favors text and Control-V favors the image. Control-Command-V sends the original Control-V to the remote program.
 
-In a recognized empty Codex prompt inside tmux or ZMX, the speech bubble toggles a multiline draft. Return submits and Shift-Return or Option-Return adds a line. Drafts stay in memory while switching sessions and disappear when you close the tab or quit. In a regular shell, pasted line breaks may execute commands immediately.
+In multiline terminal prompts, press Shift-Return or Option-Return to insert a newline while Return submits. In a regular shell, pasted line breaks may execute commands immediately.
 
 ## Files and previews
 
 Open the folder icon to browse the current directory, or click a recognized path in terminal output. For SSH, Relay uses the reported working directory if available and otherwise falls back to the remote home directory. Remote browsing requires Python 3.8 or later. Listings load on demand in pages of 200 entries.
 
 - **Local shell.** Dropping or pasting files inserts paths. Screenshots go to a local cache. Nothing is uploaded.
-- **Remote shell.** Pasting or dropping files uploads them into a unique folder under `~/.local/share/relay/uploads`. The progress indicator shows the transfer. Relay inserts the resulting path without pressing Return. If you switch sessions or keep typing, choose **Insert Path** when ready. Removing a draft attachment removes the reference only. Clean up uploaded files on the host when no longer needed.
+- **Remote shell.** Pasting or dropping files uploads them into a unique folder under `~/.local/share/relay/uploads`. The progress indicator shows the transfer. Relay inserts the resulting path without pressing Return. If you switch sessions or keep typing, choose **Insert Path** when ready. Clean up uploaded files on the host when no longer needed.
 - **Two panes.** The Mac is on the left and the remote host on the right. Drag between panes, from Finder into the remote pane, or from the remote pane to Finder. Click a folder to enter it or its download arrow to save it as a ZIP. Downloads require confirmation. Relay remembers your chosen download folder. Dragging to Finder uses the drop destination.
 - **Previews.** Relay can display images, static HTML, PDF, UTF-8 text and selected Quick Look formats. HTML scripts and external resources are disabled in the preview. Only open a trusted document in a browser. A page with linked assets may need its entire directory.
 - **Cache.** Confirming a download saves the cached original and updates the preview to point to the saved copy. Cleanup runs every 30 minutes, targets cached previews older than six hours and applies a 512 MiB budget. Active previews and files you’ve saved are excluded.

@@ -166,7 +166,6 @@ extension Workspace {
             return
         }
         let next=model.makeConsole(host,c.item,create:false,codex:false,resuming:true)
-        next.editor=c.editor;next.nativeInput=c.nativeInput
         next.reconnectAttempts=c.reconnectAttempts
         next.lastOpened=c.lastOpened
         next.restoreLastAction(c.lastAction)
