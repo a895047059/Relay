@@ -21,6 +21,7 @@ extension Workspace {
     private var wake:NSObjectProtocol?
     private var pending=[Host:Task<Void,Never>]()
     private var actionSave:Task<Void,Never>?
+    private var lastActionAt:ContinuousClock.Instant?
     private var suspended=false
     private var writable=true
     private static let delays=[2,5,15,30,60]
@@ -75,11 +76,18 @@ extension Workspace {
     }
 
     func recordAction() {
+        lastActionAt = .now
         guard actionSave==nil else {return}
         actionSave=Task { [weak self] in
-            do {try await Task.sleep(for:.seconds(5))} catch {return}
-            self?.actionSave=nil
-            self?.save()
+            while !Task.isCancelled {
+                do {try await Task.sleep(for:.seconds(5))} catch {return}
+                guard let self else {return}
+                guard let latest=self.lastActionAt else {break}
+                if ContinuousClock.now - latest >= .seconds(2) {break}
+            }
+            guard let self else {return}
+            self.actionSave=nil
+            self.save()
         }
     }
 

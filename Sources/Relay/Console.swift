@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import SwiftTerm
+import os
 
 @MainActor final class Console: NSObject, ObservableObject, Identifiable, LocalProcessTerminalViewDelegate {
     let id = UUID()
@@ -15,8 +16,11 @@ import SwiftTerm
     func restoreLastAction(_ date:Date) { lastAction=min(Date(),date) }
     func recordAction() {
         let now=Date()
-        if now.timeIntervalSince(lastAction) >= 60 {objectWillChange.send()}
+        let stale=now.timeIntervalSince(lastAction) >= 60
         lastAction=now
+        if stale {
+            DispatchQueue.main.async { [weak self] in self?.objectWillChange.send() }
+        }
         onAction?()
     }
     var lastOpened=DispatchTime.now().uptimeNanoseconds
@@ -82,6 +86,7 @@ import SwiftTerm
     @Published var retryPending=false
     var onChange: (() -> Void)?
     private var sampling: DispatchSourceUserDataAdd?
+    private let outputQueued = OSAllocatedUnfairLock(initialState:false)
     private var fontSize:Double = 0
     private var lettering=TerminalLettering.saved
     init(host:Host,item:RemoteSession,create:Bool,codex:Bool=false,resuming:Bool=false,localShell:LocalShell?=nil) {
@@ -107,7 +112,15 @@ import SwiftTerm
         signal.setEventHandler { [weak self] in self?.scheduleRead() }
         signal.resume()
         sampling=signal
-        terminal.setProcessOutputHandler { signal.add(data:1) }
+        let queued=outputQueued
+        terminal.setProcessOutputHandler {
+            let shouldWake=queued.withLock { pending -> Bool in
+                if pending {return false}
+                pending=true
+                return true
+            }
+            if shouldWake {signal.add(data:1)}
+        }
         DispatchQueue.main.asyncAfter(deadline:.now()+15) { [weak self] in
             guard let self, !self.connected, !self.ended else {return}
             self.waiting=true
@@ -117,18 +130,23 @@ import SwiftTerm
     private var samplingNow=false
     private var sampleAgain=false
     private func scheduleRead() {
-        guard !scheduled && !ended else {return}
+        guard !ended else {outputQueued.withLock{$0=false};return}
         if samplingNow {sampleAgain=true;return}
+        guard !scheduled else {return}
         scheduled=true
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.32) { [weak self] in
+        let typingActive = isViewing?() == true && Date().timeIntervalSince(lastAction) < 0.9
+        let delay:TimeInterval = typingActive ? 0.85 : 0.35
+        DispatchQueue.main.asyncAfter(deadline:.now()+delay) { [weak self] in
             guard let self else {return}
             self.scheduled=false
+            self.outputQueued.withLock{$0=false}
             guard !self.ended else {return}
             self.samplingNow=true
             Task { [terminal=self.terminal] in
-                // SwiftTerm copies under its render lock. Don't wait for it on the UI thread.
-                let (running,question)=await Task.detached(priority:.utility) {
-                    let text=terminal.visibleRowsText(0..<256).joined(separator:"\n")
+                // Scan from bottom skipping blank lines under a single terminalLock so
+                // upper-screen output in tall windows is never missed while bounding copies.
+                let (running,question)=await Task.detached(priority:.userInitiated) {
+                    let text=terminal.visibleTailNonEmptyText(limit:24).joined(separator:"\n")
                     let tail=text.suffix(2500)
                     return (SessionActivity.running(in:text),tail.contains("to answer") && tail.contains("question"))
                 }.value
@@ -138,9 +156,10 @@ import SwiftTerm
                 if self.question != question {self.question=question}
                 if !self.connected {
                     self.waiting=false;self.connected=true
-                    if self.requestedCreation {await self.identifyCreatedSession()}
+                    if self.requestedCreation {Task { [weak owner=self] in await owner?.identifyCreatedSession() }}
                 }
-                if self.sampleAgain {self.sampleAgain=false;self.scheduleRead()}
+                let moreOutput=self.outputQueued.withLock{$0}
+                if self.sampleAgain || moreOutput {self.sampleAgain=false;self.scheduleRead()}
             }
         }
     }
@@ -303,10 +322,12 @@ private extension Character {
 struct TerminalPanel: NSViewRepresentable {
     let console:Console
     let size:Double
+    let background:NSColor
     let back:()->Void
     func makeNSView(context:Context) -> NSView {
         // Keep the current terminal size until SwiftUI supplies the actual panel bounds.
         let container=TerminalSurround(frame:.zero)
+        container.updateBackground(background)
         let term=console.terminal
         term.removeFromSuperview()
         container.console=console;container.back=back;console.surround=container
@@ -316,7 +337,10 @@ struct TerminalPanel: NSViewRepresentable {
     }
     func updateNSView(_ nsView:NSView,context:Context) {
         console.resizeFont(size)
-        (nsView as? TerminalSurround)?.prepareTerminal()
+        if let surround=nsView as? TerminalSurround {
+            surround.updateBackground(background)
+            if !console.started {surround.prepareTerminal()}
+        }
     }
     func sizeThatFits(_ proposal:ProposedViewSize,nsView:NSView,context:Context) -> CGSize? {
         proposal.replacingUnspecifiedDimensions(by:CGSize(width:760,height:500))

@@ -69,6 +69,93 @@ patch_width("Terminal.swift",[
 # Give the host the real pointer point. Hover only reads explicit links and one row.
 patch_width("Mac/MacTerminalView.swift",[
     ("    func pointerCursor(at point: NSPoint, modifiers:", "    open func pointerCursor(at point: NSPoint, modifiers:")])
+# Wake the dedicated Metal RenderLoop directly from the PTY parse thread when
+# the terminal is visible and not mid-synchronized-output, avoiding an extra
+# CADisplayLink vsync wait during interactive typing.
+patch_width("Apple/TerminalRenderOwner.swift",[
+    ("    private let publishedVisibility = Locked(TerminalVisibility.potentiallyVisible)",
+     "    private let publishedVisibility = Locked(TerminalVisibility.potentiallyVisible)\n    private let wakeRenderLoop = Locked<(@Sendable () -> Void)?>(nil)\n    func setRenderLoopWake(_ wake: (@Sendable () -> Void)?) { wakeRenderLoop.withLock { $0 = wake } }"),
+    ("        applySynchronizedOutputWatchdogUpdate(result.update, timeout: result.timeout)\n        return result.active",
+     "        applySynchronizedOutputWatchdogUpdate(result.update, timeout: result.timeout)\n        if !result.active, publishedVisibility.withLock({ $0 != .notVisible }) {\n            wakeRenderLoop.withLock { $0 }?()\n        }\n        return result.active"),
+    ("""    func visibleRowsText(_ rows: Range<Int>) -> [String] {
+        guard let terminal = currentSession()?.terminal else { return [] }""",
+     """    func visibleTailNonEmptyText(limit: Int) -> [String] {
+        guard limit > 0, let terminal = currentSession()?.terminal else { return [] }
+        return terminal.terminalLock.withLock {
+            let buffer = terminal.displayBuffer
+            let rowCount = max(0, terminal.rows)
+            var out: [String] = []
+            out.reserveCapacity(min(limit, rowCount))
+            for row in stride(from: rowCount - 1, through: 0, by: -1) {
+                let lineIndex = buffer.yDisp + row
+                guard lineIndex >= 0, lineIndex < buffer.lines.count else { continue }
+                let text = terminal.displayText(buffer: buffer, line: lineIndex, columns: terminal.cols)
+                if text.allSatisfy(\\.isWhitespace) { continue }
+                out.append(text)
+                if out.count >= limit { break }
+            }
+            out.reverse()
+            return out
+        }
+    }
+
+    func visibleRowsText(_ rows: Range<Int>) -> [String] {
+        guard let terminal = currentSession()?.terminal else { return [] }""")])
+patch_width("Apple/AppleTerminalView.swift",[
+    ("        renderLoopStorage = loop\n        viewStateLock.unlock()\n        loop.start()",
+     "        renderLoopStorage = loop\n        viewStateLock.unlock()\n        renderOwner.setRenderLoopWake { [weak loop] in loop?.signal() }\n        loop.start()"),
+    ("        renderLoopStorage = nil\n        viewStateLock.unlock()\n        loop?.invalidate()",
+     "        renderLoopStorage = nil\n        viewStateLock.unlock()\n        renderOwner.setRenderLoopWake(nil)\n        loop?.invalidate()"),
+    ("    public nonisolated func visibleRowsText(_ rows: Range<Int>) -> [String] {\n        renderOwner.visibleRowsText(rows)\n    }",
+     "    public nonisolated func visibleTailNonEmptyText(limit: Int) -> [String] {\n        renderOwner.visibleTailNonEmptyText(limit: limit)\n    }\n\n    public nonisolated func visibleRowsText(_ rows: Range<Int>) -> [String] {\n        renderOwner.visibleRowsText(rows)\n    }")])
+# Reuse the IME marked-text overlay view instead of destroying/recreating an
+# NSTextView on every Chinese commit, and coalesce terminal lock reads.
+patch_width("Mac/MacTerminalView.swift",[
+    ("""        guard let markedTextStorage, markedTextStorage.length > 0 else {
+            markedTextOverlay?.removeFromSuperview()
+            markedTextOverlay = nil
+            markedTextAdvanceCache = nil
+            markedTextFirstLineRect = nil
+            return
+        }
+
+        let overlay: DictationOverlayTextView
+        if let existing = markedTextOverlay {
+            overlay = existing
+        } else {""",
+     """        guard let markedTextStorage, markedTextStorage.length > 0 else {
+            if let existing = markedTextOverlay, !existing.isHidden {
+                existing.isHidden = true
+                existing.string = ""
+            }
+            markedTextAdvanceCache = nil
+            markedTextFirstLineRect = nil
+            return
+        }
+
+        let overlay: DictationOverlayTextView
+        if let existing = markedTextOverlay {
+            if existing.isHidden { existing.isHidden = false }
+            overlay = existing
+        } else {"""),
+    ("""        let cols = withTerminal { $0.cols }
+        let overlayWidth = CGFloat(max(1, cols)) * cellDimension.width
+        // Use `caretFrame`, not `caretView.frame`: Metal draws the cursor
+        // itself and does not move `caretView`.
+        let caret = caretFrame
+        let caretX = max(0, caret.origin.x - overlayX)
+        // The terminal moves a wide character that does not fit in the cells
+        // left on the caret's row to the next row, so the overlay starts there.
+        // After a write that fills the last column, the caret stays on that
+        // column with a wrap pending, and with autowrap set any character goes
+        // to the next row.
+        let wrapPending = withTerminal { $0.wraparound && $0.displayBuffer.pendingWrap }""",
+     """        let (cols, wrapPending) = withTerminal { ($0.cols, $0.wraparound && $0.displayBuffer.pendingWrap) }
+        let overlayWidth = CGFloat(max(1, cols)) * cellDimension.width
+        let caret = caretFrame
+        let caretX = max(0, caret.origin.x - overlayX)"""),
+    ("        let anchor = markedTextOverlay != nil ? markedTextFirstLineRect ?? caretFrame : caretFrame",
+     "        let anchor = (markedTextOverlay?.isHidden == false) ? markedTextFirstLineRect ?? caretFrame : caretFrame")])
 # Replace the previous click-only helper in already prepared checkouts.
 mac=d/'Sources/SwiftTerm/Mac/MacTerminalView.swift'
 text=mac.read_text()

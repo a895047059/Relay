@@ -10,11 +10,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/a895047059/Relay/releases/download/v1.8.2/Relay-1.8.2-arm64.dmg"><img src="../Brand/Download-zh-CN.png" height="46" alt="下载 Mac 版 (DMG)"></a>
+  <a href="https://github.com/a895047059/Relay/releases/download/v1.8.3/Relay-1.8.3-arm64.dmg"><img src="../Brand/Download-zh-CN.png" height="46" alt="下载 Mac 版 (DMG)"></a>
 </p>
 
 <p align="center">
-  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.8.2">v1.8.2</a> · <a href="https://relay.resourse.cn/update/Relay-1.8.2-arm64.dmg">备用下载</a> · <a href="../../LICENSE">MIT</a>
+  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.8.3">v1.8.3</a> · <a href="https://relay.resourse.cn/update/Relay-1.8.3-arm64.dmg">备用下载</a> · <a href="../../LICENSE">MIT</a>
 </p>
 
 https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
@@ -25,7 +25,7 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 
 ## 安装 Relay
 
-**[下载 Mac 版 · DMG](https://github.com/a895047059/Relay/releases/download/v1.8.2/Relay-1.8.2-arm64.dmg)** · [备用下载](https://relay.resourse.cn/update/Relay-1.8.2-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.8.2/Relay-1.8.2-arm64.dmg.sha256)
+**[下载 Mac 版 · DMG](https://github.com/a895047059/Relay/releases/download/v1.8.3/Relay-1.8.3-arm64.dmg)** · [备用下载](https://relay.resourse.cn/update/Relay-1.8.3-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.8.3/Relay-1.8.3-arm64.dmg.sha256)
 
 打开磁盘映像，将 **Relay** 拖入「应用程序」。首次启动默认使用英语。按 **⌘,** 打开设置，在 **Language** 中选择「简体中文」等 10 种语言之一，即时生效，终端保持连接。演示视频为简体中文。
 
@@ -35,11 +35,11 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 <summary>核对安装包的 SHA-256 校验值</summary>
 
 ```sh
-shasum -a 256 ~/Downloads/Relay-1.8.2-arm64.dmg
+shasum -a 256 ~/Downloads/Relay-1.8.3-arm64.dmg
 ```
 
 ```text
-3f99f7882d395f2fddd8e47b84cea4cc1caa24e205869ad3c6f871214b29fc00
+93263bb6ab4f4401d7fd58652e65d76331a5c280f94afe33f024aba0e6054eab
 ```
 
 </details>

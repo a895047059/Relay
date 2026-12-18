@@ -4,6 +4,21 @@ import AppKit
 final class TerminalSurround:NSView {
     weak var console:Console?
     var back:(()->Void)?
+    private var fillColor:CGColor?
+    override init(frame frameRect:NSRect) {
+        super.init(frame:frameRect)
+        wantsLayer=true
+        layer?.cornerRadius=9
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds=true
+    }
+    required init?(coder:NSCoder) {fatalError()}
+    func updateBackground(_ color:NSColor) {
+        let cg=color.cgColor
+        guard fillColor != cg else {return}
+        fillColor=cg
+        layer?.backgroundColor=cg
+    }
     // SwiftUI may propose a zero frame while switching panels. Keep the last real PTY size.
     func fitTerminal() {
         guard let console, console.terminal.superview === self,

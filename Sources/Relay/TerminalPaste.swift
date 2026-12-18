@@ -32,12 +32,25 @@ enum TerminalClipboard {
 
 final class RelayTerminal:LocalProcessTerminalView {
     weak var owner:Console?
+    private var lastCursorCell = (-1, -1)
+    private var lastCursorHand = false
+    private var lastCursorTime: TimeInterval = 0
     override func pointerCursor(at point:NSPoint,modifiers:NSEvent.ModifierFlags)->NSCursor {
         let normal=super.pointerCursor(at:point,modifiers:modifiers)
-        guard normal !== NSCursor.pointingHand,visibleRect.contains(point),owner?.localSelection==false,
-              modifiers.intersection([.shift,.option,.control,.command]).isEmpty,NSEvent.pressedMouseButtons==0,
-              let hit=relayFileHit(at:point,implicit:false),TerminalFilePath.resolve(hit) != nil else {return normal}
-        return .pointingHand
+        guard normal !== NSCursor.pointingHand,visibleRect.contains(point),let owner,owner.localSelection==false,
+              modifiers.intersection([.shift,.option,.control,.command]).isEmpty,NSEvent.pressedMouseButtons==0 else {
+            lastCursorCell=(-1,-1);lastCursorHand=false;lastCursorTime=0
+            return normal
+        }
+        // Avoid taking terminalLock on tiny mouse jitter during active typing.
+        if Date().timeIntervalSince(owner.lastAction) < 0.25 {return normal}
+        let now=ProcessInfo.processInfo.systemUptime
+        let cell=(Int(point.x/6),Int(point.y/12))
+        if cell == lastCursorCell && now - lastCursorTime < 0.35 {return lastCursorHand ? .pointingHand:normal}
+        lastCursorCell=cell;lastCursorTime=now
+        let hand = relayFileHit(at:point,implicit:false).flatMap { TerminalFilePath.resolve($0) } != nil
+        lastCursorHand=hand
+        return hand ? .pointingHand:normal
     }
     override func pointerShowsHand(overLink link:String,isExplicit:Bool)->Bool {
         if owner?.localSelection==false,TerminalFilePath.parse(link,explicit:isExplicit) != nil {return true}

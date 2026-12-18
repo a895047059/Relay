@@ -125,4 +125,21 @@ final class SessionRecoveryTests:XCTestCase {
             XCTAssertEqual(store.data(forKey:SessionRecovery.key),snapshot)
         }
     }
+    @MainActor func testRapidTypingDefersActionSaveAndPersistsOnShutdown() async throws {
+        try exercise { model,store in
+            model.startRecovery(build:16)
+            model.open(host,sample)
+            let c=try XCTUnwrap(model.active)
+            let baseline=Date().addingTimeInterval(-120)
+            c.restoreLastAction(baseline)
+            model.recovery?.save()
+            let before=try XCTUnwrap(store.data(forKey:SessionRecovery.key))
+            for _ in 0..<100 { c.recordAction() }
+            XCTAssertEqual(store.data(forKey:SessionRecovery.key),before)
+            XCTAssertGreaterThan(c.lastAction,baseline)
+            model.recovery?.shutdown()
+            let after=try XCTUnwrap(saved(store).tabs.first)
+            XCTAssertGreaterThan(after.lastAction,baseline.addingTimeInterval(60))
+        }
+    }
 }

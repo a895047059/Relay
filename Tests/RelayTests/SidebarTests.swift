@@ -9,6 +9,18 @@ final class SidebarTests:XCTestCase {
         XCTAssertFalse(SessionActivity.running(in:"esc to dismiss"))
         XCTAssertFalse(SessionActivity.running(in:"esc to interrupt\n"+String(repeating:"later\n",count:15)))
     }
+    @MainActor func testTailNonEmptyReadsUpperScreenInTallTerminal() async {
+        let c=Console(host:Host(id:"tall",name:"tall",group:"test"),item:RemoteSession(kind:.plain,name:"SSH"),create:false)
+        defer {c.stop()}
+        c.terminal.frame=NSRect(x:0,y:0,width:800,height:900)
+        c.terminal.layoutSubtreeIfNeeded()
+        c.terminal.feed(text:"\u{1b}[2J\u{1b}[1;1HWorking (12s • esc to interrupt)\r\nshift+← to answer question")
+        let lines=c.terminal.visibleTailNonEmptyText(limit:24)
+        let joined=lines.joined(separator:"\n")
+        XCTAssertEqual(lines.count,2)
+        XCTAssertTrue(SessionActivity.running(in:joined))
+        XCTAssertTrue(joined.contains("to answer") && joined.contains("question"))
+    }
     func testOnlyBackgroundFinishesAreUnread() {
         XCTAssertEqual(SessionActivity.idle.finished(viewed:false),.idle)
         XCTAssertEqual(SessionActivity.running.finished(viewed:false),.unread)

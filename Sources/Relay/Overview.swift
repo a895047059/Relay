@@ -157,13 +157,12 @@ struct ConsoleScreen:View {
                     Spacer()
                 }.font(.caption).padding(.horizontal,20).padding(.vertical,5).background(chrome.fog)
             }
-            TerminalPanel(console:c,size:m.fontSize,back:{if m.active===c {m.back()}})
-                .background(m.theme.background)
+            TerminalPanel(console:c,size:m.fontSize,background:TerminalTheme.rgb(m.theme.bg),back:{if m.active===c {m.back()}})
                 .overlay {
                     if !c.ended {UploadOverlay(meter:c.uploadMeter,terminal:c.terminal)}
                 }
                 .overlay(RoundedRectangle(cornerRadius:9).strokeBorder(c.frameSelected ? chrome.brand:chrome.line,lineWidth:c.frameSelected ? 2:1).allowsHitTesting(false))
-                .clipShape(RoundedRectangle(cornerRadius:9)).padding(.horizontal,9).padding(.bottom,9)
+                .padding(.horizontal,9).padding(.bottom,9)
         }
     }
 }
