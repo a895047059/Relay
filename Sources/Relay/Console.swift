@@ -93,8 +93,12 @@ import os
     private var resumeIdentityMismatch=false
     private var sampling: DispatchSourceUserDataAdd?
     private let outputQueued = OSAllocatedUnfairLock(initialState:false)
-    private var fontSize:Double = 0
+    private var fontSize:Double = 14
     private var lettering=TerminalLettering.saved
+    private var fontFamily=TerminalFont.saved()
+    private var lineHeight:Double = WindowSurface.clampLineHeight(UserDefaults.standard.object(forKey:"terminalLineHeight") as? Double ?? 1.0)
+    private var appliedOpacity:Double = 1.0
+    private var appliedTranslucentCells:Bool = true
     init(host:Host,item:RemoteSession,create:Bool,codex:Bool=false,resuming:Bool=false,allowRecreate:Bool=false,localShell:LocalShell?=nil) {
         self.localShell=localShell
         self.resuming=resuming
@@ -109,15 +113,23 @@ import os
         else {command=nil}
         var options=TerminalOptions(scrollback:10000,regionalIndicatorWidth:item.kind == .tmux ? .narrow:.wide)
         options.legacyTrigramWidth = item.kind == .tmux && item.legacySymbols
-        terminal = RelayTerminal(frame:CGRect(x:0,y:0,width:800,height:540),font:.monospacedSystemFont(ofSize:14,weight:lettering.weight),options:options)
+        let initialFont=TerminalFont.resolve(family:fontFamily,size:14,lettering:lettering)
+        terminal = RelayTerminal(frame:CGRect(x:0,y:0,width:800,height:540),font:initialFont,options:options)
         super.init()
+        terminal.fallbackFonts=TerminalFont.fallbackFonts(for:fontFamily,size:14)
+        terminal.lineSpacing=CGFloat(lineHeight)
         terminal.fontSmoothing=lettering == .soft
         terminal.owner=self
         terminal.registerForDraggedTypes([.fileURL]+TerminalClipboard.imageTypes)
         terminal.processDelegate=self
         terminal.optionAsMetaKeyForFunctionalKeys=true
         let initialTheme=TerminalTheme.saved()
-        initialTheme.install(terminal,improve:UserDefaults.standard.object(forKey:"terminalContrast") as? Bool ?? true)
+        let initialOpacity=WindowSurface.clampOpacity(UserDefaults.standard.object(forKey:"terminalOpacity") as? Double ?? 1.0)
+        let initialTranslucentCells=UserDefaults.standard.object(forKey:"terminalTranslucentCells") as? Bool ?? true
+        appliedOpacity=initialOpacity
+        appliedTranslucentCells=initialTranslucentCells
+        initialTheme.install(terminal,improve:UserDefaults.standard.object(forKey:"terminalContrast") as? Bool ?? true,
+                             opacity:initialOpacity,translucentCells:initialTranslucentCells)
         dark=initialTheme.dark
         let signal=DispatchSource.makeUserDataAddSource(queue:.main)
         signal.setEventHandler { [weak self] in self?.scheduleRead() }
@@ -193,20 +205,50 @@ import os
             return
         }
     }
-    func resizeFont(_ size:Double,style:TerminalLettering?=nil) {
-        let next=style ?? lettering
-        guard size != fontSize || next != lettering else {return}
-        fontSize=size;lettering=next
-        terminal.fontSmoothing=next == .soft
-        terminal.font = .monospacedSystemFont(ofSize:size,weight:next.weight)
+    func resizeFont(_ size:Double,style:TerminalLettering?=nil,family:String?=nil,lineHeight newLineHeight:Double?=nil) {
+        let nextStyle=style ?? lettering
+        let nextFamily=family ?? fontFamily
+        let nextLine=WindowSurface.clampLineHeight(newLineHeight ?? lineHeight)
+        let familyChanged = nextFamily != fontFamily
+        let fontChanged = size != fontSize || nextStyle != lettering || familyChanged
+        let lineChanged = abs(nextLine - lineHeight) > 0.001
+        guard fontChanged || lineChanged else {return}
+        fontSize=size;lettering=nextStyle;fontFamily=nextFamily;lineHeight=nextLine
+        if fontChanged {
+            terminal.fontSmoothing=nextStyle == .soft
+            if familyChanged {
+                terminal.fallbackFonts=TerminalFont.fallbackFonts(for:nextFamily,size:size)
+            }
+            terminal.font=TerminalFont.resolve(family:nextFamily,size:size,lettering:nextStyle)
+        }
+        if lineChanged {
+            terminal.lineSpacing=CGFloat(nextLine)
+        }
     }
     @Published var frameSelected=false
     var dark=false
     weak var surround: TerminalSurround?
     func frameFocus() { surround?.selectFrame() }
-    func apply(_ theme:TerminalTheme,contrast:Bool) {
+    func apply(_ theme:TerminalTheme,contrast:Bool,opacity:Double=1.0,translucentCells:Bool=true) {
         dark=theme.dark
-        theme.install(terminal,improve:contrast)
+        appliedOpacity=WindowSurface.clampOpacity(opacity)
+        appliedTranslucentCells=translucentCells
+        theme.install(terminal,improve:contrast,opacity:appliedOpacity,translucentCells:translucentCells)
+    }
+    func updateSurface(opacity:Double,translucentCells:Bool) {
+        let clamped=WindowSurface.clampOpacity(opacity)
+        let opacityChanged = abs(clamped - appliedOpacity) > 0.0005
+        let cellChanged = translucentCells != appliedTranslucentCells
+        guard opacityChanged || cellChanged else {return}
+        appliedOpacity=clamped
+        appliedTranslucentCells=translucentCells
+        let nextTranslucentCells = clamped < 0.999 && translucentCells
+        if terminal.translucentCellBackgrounds != nextTranslucentCells {
+            terminal.translucentCellBackgrounds = nextTranslucentCells
+        }
+        if opacityChanged {
+            terminal.backgroundOpacity = CGFloat(clamped)
+        }
     }
     func focus() {
         if frameSelected {frameSelected=false}
@@ -351,12 +393,16 @@ private extension Character {
 struct TerminalPanel: NSViewRepresentable {
     let console:Console
     let size:Double
+    let fontFamily:String
+    let lineHeight:Double
     let background:NSColor
+    let opacity:Double
+    let padding:TerminalPadding
     let back:()->Void
     func makeNSView(context:Context) -> NSView {
         // Keep the current terminal size until SwiftUI supplies the actual panel bounds.
         let container=TerminalSurround(frame:.zero)
-        container.updateBackground(background)
+        container.updateBackground(background,opacity:opacity,padding:padding)
         let term=console.terminal
         term.removeFromSuperview()
         container.console=console;container.back=back;console.surround=container
@@ -365,9 +411,9 @@ struct TerminalPanel: NSViewRepresentable {
         return container
     }
     func updateNSView(_ nsView:NSView,context:Context) {
-        console.resizeFont(size)
+        console.resizeFont(size,family:fontFamily,lineHeight:lineHeight)
         if let surround=nsView as? TerminalSurround {
-            surround.updateBackground(background)
+            surround.updateBackground(background,opacity:opacity,padding:padding)
             if !console.started {surround.prepareTerminal()}
         }
     }

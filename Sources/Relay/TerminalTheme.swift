@@ -83,10 +83,12 @@ struct TerminalTheme:Equatable {
         }
         return 0.2126*linear(v>>16)+0.7152*linear(v>>8)+0.0722*linear(v)
     }
-    @MainActor func install(_ terminal:LocalProcessTerminalView,improve:Bool) {
+    @MainActor func install(_ terminal:LocalProcessTerminalView,improve:Bool,opacity:Double=1.0,translucentCells:Bool=true) {
+        let clamped=CGFloat(WindowSurface.clampOpacity(opacity))
         terminal.appearance=NSAppearance(named:dark ? .darkAqua:.aqua)
         terminal.nativeForegroundColor=Self.rgb(fg)
-        terminal.nativeBackgroundColor=Self.rgb(bg)
+        terminal.nativeBackgroundColor=Self.rgb(bg).withAlphaComponent(clamped)
+        terminal.translucentCellBackgrounds=clamped < 0.999 && translucentCells
         terminal.caretColor=Self.rgb(cursor)
         terminal.caretTextColor=Self.rgb(bg)
         terminal.selectedTextBackgroundColor=Self.rgb(selection)

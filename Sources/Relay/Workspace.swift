@@ -25,15 +25,60 @@ enum Sheet: String,Identifiable {
     @Published var revision=0
     @Published private(set) var theme:TerminalTheme
     private(set) var chrome:WorkspaceColors
-    @Published var lettering=TerminalLettering.saved {
+    @Published var lettering:TerminalLettering {
         didSet {
             store.set(lettering.rawValue,forKey:"terminalLettering")
-            for c in consoles {c.resizeFont(fontSize,style:lettering)}
+            applyTypography()
         }
     }
-    @Published var contrast=UserDefaults.standard.object(forKey:"terminalContrast") as? Bool ?? true {
+    @Published var fontFamily:String {
+        didSet {
+            store.set(fontFamily,forKey:TerminalFont.storageKey)
+            applyTypography()
+        }
+    }
+    @Published var lineHeight:Double {
+        didSet {
+            let clamped=WindowSurface.clampLineHeight(lineHeight)
+            if abs(clamped-lineHeight) > 0.0001 { lineHeight=clamped; return }
+            store.set(clamped,forKey:"terminalLineHeight")
+            applyTypography()
+        }
+    }
+    @Published var contrast:Bool {
         didSet {store.set(contrast,forKey:"terminalContrast");applyColors()}
     }
+    @Published var glass:GlassStyle {
+        didSet {
+            store.set(glass.rawValue,forKey:"terminalGlass")
+            if oldValue == .off && glass != .off && backgroundOpacity >= 0.99 {
+                backgroundOpacity=0.86
+            }
+            applySurface()
+        }
+    }
+    @Published var backgroundOpacity:Double {
+        didSet {
+            let clamped=WindowSurface.clampOpacity(backgroundOpacity)
+            if abs(clamped-backgroundOpacity) > 0.0001 { backgroundOpacity=clamped; return }
+            store.set(clamped,forKey:"terminalOpacity")
+            applySurface()
+        }
+    }
+    @Published var translucentCells:Bool {
+        didSet {
+            store.set(translucentCells,forKey:"terminalTranslucentCells")
+            applySurface()
+        }
+    }
+    @Published var terminalPadding:TerminalPadding {
+        didSet { store.set(terminalPadding.rawValue,forKey:"terminalPadding") }
+    }
+    var isTranslucent:Bool { WindowSurface.isTranslucent(glass:glass,opacity:backgroundOpacity) }
+    var sidebarAlpha:Double { WindowSurface.sidebarAlpha(glass:glass,opacity:backgroundOpacity,dark:theme.dark) }
+    var chromeAlpha:Double { WindowSurface.chromeAlpha(glass:glass,opacity:backgroundOpacity,dark:theme.dark) }
+    var effectiveTerminalOpacity:Double { WindowSurface.terminalAlpha(glass:glass,opacity:backgroundOpacity) }
+    var fontDisplayName:String { TerminalFont.displayName(for:fontFamily) }
     func setTheme(_ new:TerminalTheme,file:URL?=nil) {
         chrome=WorkspaceColors(new)
         theme=new
@@ -41,7 +86,13 @@ enum Sheet: String,Identifiable {
         store.set(file?.path ?? new.name,forKey:"terminalTheme");applyColors()
     }
     private func applyColors() {
-        for c in consoles { c.apply(theme,contrast:contrast) }
+        for c in consoles { c.apply(theme,contrast:contrast,opacity:effectiveTerminalOpacity,translucentCells:translucentCells) }
+    }
+    private func applyTypography() {
+        for c in consoles { c.resizeFont(fontSize,style:lettering,family:fontFamily,lineHeight:lineHeight) }
+    }
+    private func applySurface() {
+        for c in consoles { c.updateSurface(opacity:effectiveTerminalOpacity,translucentCells:translucentCells) }
     }
     @Published var closing:Console?
     @Published var removal:Host?
@@ -49,7 +100,12 @@ enum Sheet: String,Identifiable {
     @Published var terminating:SessionTarget?
     @Published var sessionError:String?
     @Published var fontSize:Double=14 {
-        didSet { UserDefaults.standard.set(fontSize,forKey:"terminalSize") }
+        didSet {
+            let clamped=max(10,min(26,fontSize))
+            if clamped != fontSize { fontSize=clamped; return }
+            store.set(clamped,forKey:"terminalSize")
+            applyTypography()
+        }
     }
     var editor:Host?
     var pendingCreation:(Host,RemoteSession,Bool)?
@@ -78,6 +134,14 @@ enum Sheet: String,Identifiable {
         self.store=store
         let initial=TerminalTheme.saved()
         theme=initial;chrome=WorkspaceColors(initial)
+        lettering=TerminalLettering(rawValue:store.string(forKey:"terminalLettering") ?? "") ?? .crisp
+        fontFamily=TerminalFont.saved(from:store)
+        lineHeight=WindowSurface.clampLineHeight(store.object(forKey:"terminalLineHeight") as? Double ?? 1.0)
+        contrast=store.object(forKey:"terminalContrast") as? Bool ?? true
+        glass=GlassStyle.load(from:store)
+        backgroundOpacity=WindowSurface.clampOpacity(store.object(forKey:"terminalOpacity") as? Double ?? 1.0)
+        translucentCells=store.object(forKey:"terminalTranslucentCells") as? Bool ?? true
+        terminalPadding=TerminalPadding.load(from:store)
         if let data=store.data(forKey:"customHosts"),let value=try? JSONDecoder().decode([Host].self,from:data) {custom=value}
         if let data=store.data(forKey:"importedOverrides"),let value=try? JSONDecoder().decode([String:Host].self,from:data) {imported=value}
         pinned=Set(store.stringArray(forKey:"pins") ?? [])
@@ -184,7 +248,8 @@ enum Sheet: String,Identifiable {
             endpoint.unlockID=nil;endpoint.reuseLoginForUnlock=nil
         }
         let console=Console(host:endpoint,item:entry,create:create,codex:codex,resuming:resuming,allowRecreate:allowRecreate,localShell:localShell)
-        console.apply(theme,contrast:contrast)
+        console.apply(theme,contrast:contrast,opacity:effectiveTerminalOpacity,translucentCells:translucentCells)
+        console.resizeFont(fontSize,style:lettering,family:fontFamily,lineHeight:lineHeight)
         console.closeRequested={ [weak self, weak console] in
             if let self,let console,active === console {close(console)}
         }

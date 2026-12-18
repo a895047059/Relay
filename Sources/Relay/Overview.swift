@@ -142,27 +142,51 @@ struct ConsoleScreen:View {
                 }
                 Tool("xmark.circle",c.isLocal ? tr("Close Local Terminal"):c.ended ? tr("Close Terminal"):tr("Disconnect")){m.close(c)}
             }.font(.system(size:12)).padding(.horizontal,18).frame(height:44)
-                .background(chrome.surface.contentShape(Rectangle()).onTapGesture{c.focus()})
+                .background(chrome.surface.opacity(m.chromeAlpha).contentShape(Rectangle()).onTapGesture{c.focus()})
             if !c.unlockNotice.isEmpty && !c.ended {
                 HStack(spacing:8) {
                     Image(systemName:"key")
                     Text(c.unlockNotice)
                     Spacer()
                     Tool("xmark",tr("Dismiss keychain notice")){c.unlockNotice=""}
-                }.font(.caption).foregroundStyle(chrome.quiet).padding(.horizontal,18).background(chrome.fog)
+                }.font(.caption).foregroundStyle(chrome.quiet).padding(.horizontal,18).background(chrome.fog.opacity(m.sidebarAlpha))
             }
             if c.localSelection {
                 HStack {
                     Button(tr("Selecting text · Restore mouse interaction")){c.toggleSelect()}
                     Spacer()
-                }.font(.caption).padding(.horizontal,20).padding(.vertical,5).background(chrome.fog)
+                }.font(.caption).padding(.horizontal,20).padding(.vertical,5).background(chrome.fog.opacity(m.sidebarAlpha))
             }
-            TerminalPanel(console:c,size:m.fontSize,background:TerminalTheme.rgb(m.theme.bg),back:{if m.active===c {m.back()}})
+            let frameBorder=c.frameSelected ? chrome.brand:(m.isTranslucent ? chrome.ink.opacity(m.theme.dark ? 0.18:0.12):chrome.line)
+            TerminalPanel(console:c,size:m.fontSize,fontFamily:m.fontFamily,lineHeight:m.lineHeight,
+                          background:TerminalTheme.rgb(m.theme.bg),opacity:m.effectiveTerminalOpacity,
+                          padding:m.terminalPadding,back:{if m.active===c {m.back()}})
                 .overlay {
                     if !c.ended {UploadOverlay(meter:c.uploadMeter,terminal:c.terminal)}
                 }
-                .overlay(RoundedRectangle(cornerRadius:9).strokeBorder(c.frameSelected ? chrome.brand:chrome.line,lineWidth:c.frameSelected ? 2:1).allowsHitTesting(false))
+                .overlay(RoundedRectangle(cornerRadius:9,style:.continuous).strokeBorder(frameBorder,lineWidth:c.frameSelected ? 2:1).allowsHitTesting(false))
                 .padding(.horizontal,9).padding(.bottom,9)
+                .background {
+                    TerminalFrameCutout(cornerRadius:9,horizontal:9,bottom:9)
+                        .fill(chrome.surface.opacity(m.chromeAlpha),style:FillStyle(eoFill:true))
+                }
         }
+    }
+}
+
+/// Fills only the 9pt frame around the rounded terminal box so the terminal itself sits directly over WindowBackdrop with zero double-alpha.
+private struct TerminalFrameCutout: Shape {
+    let cornerRadius:CGFloat
+    let horizontal:CGFloat
+    let bottom:CGFloat
+    func path(in rect:CGRect)->Path {
+        var path=Path()
+        path.addRect(rect)
+        let inner=CGRect(x:rect.minX+horizontal,y:rect.minY,
+                         width:max(0,rect.width-horizontal*2),height:max(0,rect.height-bottom))
+        if inner.width > 0 && inner.height > 0 {
+            path.addRoundedRect(in:inner,cornerSize:CGSize(width:cornerRadius,height:cornerRadius),style:.continuous)
+        }
+        return path
     }
 }

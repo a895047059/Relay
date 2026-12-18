@@ -74,7 +74,20 @@ struct Preferences:View {
         VStack(alignment:.leading,spacing:20) {
             Text(tr("Settings")).font(.title2.weight(.semibold))
             LanguagePicker()
-            HStack {Text(tr("Window and terminal theme"));Spacer();Text(m.theme.localizedName).foregroundStyle(chrome.quiet);ThemePicker()}
+            HStack {
+                Text(tr("Appearance"))
+                Spacer()
+                Text("\(m.theme.localizedName) · \(m.fontDisplayName)").foregroundStyle(chrome.quiet)
+                ThemePicker()
+            }
+            HStack {
+                Text(tr("Frosted glass"))
+                Spacer()
+                Picker(tr("Frosted glass"),selection:$m.glass) {
+                    ForEach(GlassStyle.allCases) { style in Text(style.localizedName).tag(style) }
+                }.labelsHidden().pickerStyle(.segmented).frame(width:240)
+                Text("\(Int((m.backgroundOpacity * 100).rounded()))%").font(.system(size:12).monospacedDigit()).foregroundStyle(chrome.quiet).frame(width:36,alignment:.trailing)
+            }
             HStack {
                 Text(tr("Terminal font size"))
                 Spacer()

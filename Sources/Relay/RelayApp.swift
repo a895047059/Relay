@@ -165,6 +165,7 @@ struct Root:View {
                         Tool("pencil",tr("Edit Server")){m.edit(h)}
                     }
                 }.lineLimit(1).foregroundStyle(chrome.ink).padding(.horizontal,18).frame(height:54)
+                    .background(chrome.surface.opacity(m.chromeAlpha))
                 if m.active != nil || m.selected != nil {
                     ZStack {
                         if let c=m.active {
@@ -172,19 +173,23 @@ struct Root:View {
                                 .transition(.opacity)
                         } else if let host=m.selected {
                             Overview(host:host).id(host.id).transition(.opacity)
+                                .background(chrome.surface.opacity(m.chromeAlpha))
                         }
                     }.animation(reduced ? nil:.easeOut(duration:0.16),value:m.active?.id)
                 } else {
-                    Spacer()
-                    ContentUnavailableView(tr("Open Terminal"),systemImage:"terminal",description:Text(tr("Start a local terminal or add a server to connect remotely.")))
-                    HStack {
-                        Button(tr("New Local Terminal")){m.openLocal()}.buttonStyle(ActionStyle(primary:true))
-                        Button(tr("Add Server")){m.sheet = .add}.buttonStyle(ActionStyle())
-                    }
-                    Spacer()
+                    VStack {
+                        Spacer()
+                        ContentUnavailableView(tr("Open Terminal"),systemImage:"terminal",description:Text(tr("Start a local terminal or add a server to connect remotely.")))
+                        HStack {
+                            Button(tr("New Local Terminal")){m.openLocal()}.buttonStyle(ActionStyle(primary:true))
+                            Button(tr("Add Server")){m.sheet = .add}.buttonStyle(ActionStyle())
+                        }
+                        Spacer()
+                    }.frame(maxWidth:.infinity,maxHeight:.infinity).background(chrome.surface.opacity(m.chromeAlpha))
                 }
-            }.frame(maxWidth:.infinity,maxHeight:.infinity).foregroundStyle(chrome.ink).background(chrome.surface)
-        }.frame(minWidth:870,minHeight:570).ignoresSafeArea(.container,edges:.top)
+            }.frame(maxWidth:.infinity,maxHeight:.infinity).foregroundStyle(chrome.ink)
+        }.background(WindowBackdrop(glass:m.glass,opacity:m.backgroundOpacity,dark:m.theme.dark,solidColor:TerminalTheme.rgb(m.chrome.surfaceRGB)).ignoresSafeArea())
+        .frame(minWidth:870,minHeight:570).ignoresSafeArea(.container,edges:.top)
         .tint(chrome.brand)
         .modifier(SessionAlerts())
         .onAppear {

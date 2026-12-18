@@ -24,7 +24,8 @@ struct Sidebar:View {
                         .accessibilityLabel(tr("Clear Search"))
                 }
             }.foregroundStyle(chrome.quiet).padding(.horizontal,9).frame(height:30)
-                .background(chrome.ink.opacity(0.042),in:RoundedRectangle(cornerRadius:8))
+                .background(chrome.ink.opacity(m.isTranslucent ? 0.065:0.042),in:RoundedRectangle(cornerRadius:8))
+                .overlay(RoundedRectangle(cornerRadius:8).strokeBorder(chrome.ink.opacity(m.isTranslucent ? 0.09:0),lineWidth:0.75))
                 .padding(.horizontal,12).padding(.bottom,10)
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:11) {
@@ -56,7 +57,7 @@ struct Sidebar:View {
                     }
                 Tool("gearshape",tr("Settings")){m.sheet = .prefs}
             }.padding(.horizontal,14).frame(height:53)
-        }.foregroundStyle(chrome.ink).background(chrome.fog)
+        }.foregroundStyle(chrome.ink).background(chrome.fog.opacity(m.sidebarAlpha))
     }
 }
 
