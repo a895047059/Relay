@@ -10,11 +10,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/a895047059/Relay/releases/download/v1.8.4/Relay-1.8.4-arm64.dmg"><img src="../Brand/Download-zh-TW.png" height="46" alt="下載 Mac 版 (DMG)"></a>
+  <a href="https://github.com/a895047059/Relay/releases/download/v1.8.5/Relay-1.8.5-arm64.dmg"><img src="../Brand/Download-zh-TW.png" height="46" alt="下載 Mac 版 (DMG)"></a>
 </p>
 
 <p align="center">
-  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.8.4">v1.8.4</a> · <a href="https://relay.resourse.cn/update/Relay-1.8.4-arm64.dmg">備用下載</a> · <a href="../../LICENSE">MIT</a>
+  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.8.5">v1.8.5</a> · <a href="https://relay.resourse.cn/update/Relay-1.8.5-arm64.dmg">備用下載</a> · <a href="../../LICENSE">MIT</a>
 </p>
 
 https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
@@ -25,7 +25,7 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 
 ## 安裝 Relay
 
-**[下載 Mac 版 · DMG](https://github.com/a895047059/Relay/releases/download/v1.8.4/Relay-1.8.4-arm64.dmg)** · [備用下載](https://relay.resourse.cn/update/Relay-1.8.4-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.8.4/Relay-1.8.4-arm64.dmg.sha256)
+**[下載 Mac 版 · DMG](https://github.com/a895047059/Relay/releases/download/v1.8.5/Relay-1.8.5-arm64.dmg)** · [備用下載](https://relay.resourse.cn/update/Relay-1.8.5-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.8.5/Relay-1.8.5-arm64.dmg.sha256)
 
 打開磁碟映像檔，將 **Relay** 拖入「應用程式」。預設介面為英文。按 **⌘,** 開啟設定，在 **Language** 中選擇「繁體中文」等 10 種語言之一，切換時終端機會保持連線。示範影片為簡體中文。
 
@@ -35,11 +35,11 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 <summary>比對安裝檔的 SHA-256 雜湊值</summary>
 
 ```sh
-shasum -a 256 ~/Downloads/Relay-1.8.4-arm64.dmg
+shasum -a 256 ~/Downloads/Relay-1.8.5-arm64.dmg
 ```
 
 ```text
-0dee6f85789930cbba91f3e2aae02af7c0b3b22236b12164fdb56047238c1f89
+a3361432f7f40601fb125669645f0189c4357c08c871ded1e3eed26f68bf9a8a
 ```
 
 </details>

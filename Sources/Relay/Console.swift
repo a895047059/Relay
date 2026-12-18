@@ -81,21 +81,32 @@ import os
     var closeRequested:(()->Void)?
     var onAction:(()->Void)?
     var onSessionChange:(()->Void)?
+    var onNeedsNegotiation:(()->Void)?
     var disconnected=false
+    var needsNegotiation=false
+    var autoNegotiated=false
     var reconnectAttempts=0
     @Published var retryPending=false
     var onChange: (() -> Void)?
+    private let negotiatedConnection:Bool
+    let mismatchNonce:String?
+    private var resumeIdentityMismatch=false
     private var sampling: DispatchSourceUserDataAdd?
     private let outputQueued = OSAllocatedUnfairLock(initialState:false)
     private var fontSize:Double = 0
     private var lettering=TerminalLettering.saved
-    init(host:Host,item:RemoteSession,create:Bool,codex:Bool=false,resuming:Bool=false,localShell:LocalShell?=nil) {
+    init(host:Host,item:RemoteSession,create:Bool,codex:Bool=false,resuming:Bool=false,allowRecreate:Bool=false,localShell:LocalShell?=nil) {
         self.localShell=localShell
         self.resuming=resuming
         self.host=host; self.item=item; requestedCreation=create; requestedCodex=codex
+        negotiatedConnection = localShell == nil && !resuming && !create && item.kind != .plain
+        let nonce = (localShell == nil && resuming && item.kind != .plain) ? "RelayMismatch-"+UUID().uuidString : nil
+        mismatchNonce = nonce
         if localShell != nil {command=nil}
-        else if resuming || (!create && item.hasInstanceID) {command=SessionTarget(host:host,entry:item).resumeCommand()}
-        else {command=SSH.command(item,create:create,codex:codex)}
+        else if resuming {command=SessionTarget(host:host,entry:item).resumeCommand(mismatchNonce:nonce)}
+        else if create {command=SSH.command(item,create:true,codex:codex)}
+        else if item.kind != .plain {command=SessionTarget(host:host,entry:item).connectCommand(allowRecreate:allowRecreate)}
+        else {command=nil}
         var options=TerminalOptions(scrollback:10000,regionalIndicatorWidth:item.kind == .tmux ? .narrow:.wide)
         options.legacyTrigramWidth = item.kind == .tmux && item.legacySymbols
         terminal = RelayTerminal(frame:CGRect(x:0,y:0,width:800,height:540),font:.monospacedSystemFont(ofSize:14,weight:lettering.weight),options:options)
@@ -156,23 +167,29 @@ import os
                 if self.question != question {self.question=question}
                 if !self.connected {
                     self.waiting=false;self.connected=true
-                    if self.requestedCreation {Task { [weak owner=self] in await owner?.identifyCreatedSession() }}
+                    if self.requestedCreation || self.negotiatedConnection || self.item.instance.isEmpty {
+                        Task { [weak owner=self] in await owner?.syncSessionIdentity() }
+                    }
                 }
                 let moreOutput=self.outputQueued.withLock{$0}
                 if self.sampleAgain || moreOutput {self.sampleAgain=false;self.scheduleRead()}
             }
         }
     }
-    private func identifyCreatedSession() async {
-        guard item.kind != .plain,item.instance.isEmpty else {return}
+    private func syncSessionIdentity() async {
+        guard item.kind != .plain else {return}
         // The first PTY output can precede registration in the remote list.
         for delay in [0,1,3,8] {
             if delay>0 {try? await Task.sleep(for:.seconds(delay))}
             guard !ended else {return}
             guard let list=try? await SSH.inspect(host),!ended,
                   let live=list.entries.first(where:{$0.id==item.id}),live.hasInstanceID,live.connected else {continue}
-            item.instance=live.instance
-            onSessionChange?()
+            if item.instance != live.instance {
+                item.instance=live.instance
+                onSessionChange?()
+            }
+            // Session is confirmed live on the server; re-arm future one-shot negotiation.
+            autoNegotiated=false
             return
         }
     }
@@ -199,9 +216,12 @@ import os
         guard !ended,!started,(background && resuming) || terminal.window != nil,
               terminal.bounds.width>120 else {return}
         started=true
-        if reconnectAttempts>0 {
+        if reconnectAttempts>0 || autoNegotiated {
             DispatchQueue.main.asyncAfter(deadline:.now()+60) { [weak self] in
-                if let self,self.connected,!self.ended {self.reconnectAttempts=0}
+                if let self,self.connected,!self.ended {
+                    self.reconnectAttempts=0
+                    self.autoNegotiated=false
+                }
             }
         }
         try? terminal.setUseMetal(true)
@@ -242,6 +262,7 @@ import os
     func stop() {
         files?.dismiss();files=nil
         onSessionChange=nil
+        onNeedsNegotiation=nil
         terminal.setProcessOutputHandler(nil)
         sampling?.cancel();sampling=nil;pendingFinish?.cancel();pendingFinish=nil
         if started && !ended {
@@ -288,9 +309,13 @@ import os
     }
     func processTerminated(source:TerminalView,exitCode:Int32?) {
         guard !ended else {return}
-        disconnected=item.hasInstanceID && (exitCode==255 || exitCode==nil)
+        if resuming && resumeIdentityMismatch && !autoNegotiated && exitCode == 1 && item.kind != .plain {
+            needsNegotiation=true
+        }
+        disconnected = !needsNegotiation && item.hasInstanceID && (exitCode==255 || exitCode==nil)
         finishActivity(exited:true);ended=true;connected=false;question=false;onChange?()
         onSessionChange?()
+        if needsNegotiation { onNeedsNegotiation?() }
     }
     func processFailedToStart(source:TerminalView,error:LocalProcessError) {
         guard !ended else {return}
@@ -300,6 +325,10 @@ import os
         onSessionChange?()
     }
     func setTerminalTitle(source:LocalProcessTerminalView,title:String) {
+        if let mismatchNonce,title == mismatchNonce {
+            resumeIdentityMismatch=true
+            return
+        }
         if handleUnlock(title) {return}
         let s=String(title.filter{!$0.isNewline && !$0.isASCIIControl}.prefix(180))
         if self.title != s {

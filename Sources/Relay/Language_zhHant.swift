@@ -321,6 +321,7 @@ extension RelayLanguage {
         "{0}h": "{0}時",
         "{0}m": "{0}分",
         "A session with this name already exists. Refresh and open it.": "同名工作階段已存在，請重新整理後再開啟。",
+        "Original session ended. Starting a fresh session with the same name…": "原工作階段已結束，正在為你重新建立同名工作階段…",
         "Session ended. Go back and refresh the list.": "工作階段已結束，請返回重新整理列表。",
         "No session list returned. You can still connect via SSH.": "這台主機沒有返回工作階段列表。可以直接打開 SSH。",
         "The bundled installer does not support this server.": "這台伺服器暫不支持內置安裝包。",

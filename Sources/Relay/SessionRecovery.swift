@@ -166,14 +166,20 @@ extension Workspace {
 
     private func resume(_ c:Console,host:Host,inventory:Inventory) {
         guard let model,let index=model.consoles.firstIndex(of:c) else {return}
-        guard inventory.entries.contains(where:{$0.id==c.item.id && $0.instance==c.item.instance}) else {
+        let matched=inventory.entries.first(where:{$0.id==c.item.id && $0.instance==c.item.instance})
+            ?? inventory.entries.first(where:{$0.id==c.item.id && $0.hasInstanceID})
+        guard let live=matched else {
+            c.needsNegotiation=true
             c.disconnected=false
             c.retryPending=false
             c.info=tr("The original session ended or was replaced. Check the server.")
             save()
+            if model.active === c { c.onNeedsNegotiation?() }
             return
         }
-        let next=model.makeConsole(host,c.item,create:false,codex:false,resuming:true)
+        var target=c.item
+        target.instance=live.instance
+        let next=model.makeConsole(host,target,create:false,codex:false,resuming:true)
         next.reconnectAttempts=c.reconnectAttempts
         next.lastOpened=c.lastOpened
         next.restoreLastAction(c.lastAction)

@@ -18,22 +18,78 @@ struct SessionTarget:Equatable {
         current=$(
         (
         \#(SSH.probe)
-        ) | awk -F '\t' -v name=\#(target) '$1=="\#(isZ ? "R_Z":"R_T")" && ("@" $2)==("@" name) {print $6}'
+        ) | RELAY_TARGET=\#(target) awk -F '\t' '$1=="\#(isZ ? "R_Z":"R_T")" && ("@" $2)==("@" ENVIRON["RELAY_TARGET"]) {print $6; exit}'
         )
         if [ "$current" != \#(SSH.quote(entry.instance)) ]; then
         """# + "\n"
     }
     private var tmuxID:String {SSH.quote(String(entry.instance.split(separator:"-").last ?? ""))}
 
-    func resumeCommand()->String {
+    func resumeCommand(mismatchNonce:String?=nil)->String {
         guard let check=try? identityGuard() else {return "exit 1"}
         let action=entry.kind == .zmx ? "zmx attach "+SSH.quote(entry.name) : "tmux attach-session -t "+tmuxID
+        let message=SSH.quote(tr("The original session ended or was replaced. Check the server."))
+        let signal=mismatchNonce.map { "  printf '\\033]0;%s\\007' \(SSH.quote($0))\n" } ?? ""
         return check + """
-          echo '原会话已结束或已被替换，请返回服务器查看。'
+        \(signal)  echo \(message)
           exit 1
         fi
         exec \(action)
         """
+    }
+
+    /// Negotiates live session attachment in one SSH round-trip for explicit user
+    /// opens and reconnects: attaches to any live session of the same kind/name
+    /// (even if its pid/created rotated), cleans dead ZMX tombstones when allowed,
+    /// and optionally starts a fresh clean session with the same name without
+    /// replaying startup commands.
+    func connectCommand(allowRecreate:Bool=true)->String {
+        guard entry.kind != .plain,RemoteSession.validName(entry.name) else {return "exit 1"}
+        let q=SSH.quote(entry.name)
+        let recreateNotice=SSH.quote(tr("Original session ended. Starting a fresh session with the same name…"))
+        let endedNotice=SSH.quote(tr("Session ended. Go back and refresh the list."))
+        if entry.kind == .tmux {
+            let missing = allowRecreate
+                ? "printf '%s\\n' \(recreateNotice)\nexec tmux new-session -s \(q)"
+                : "echo \(endedNotice)\nexit 1"
+            return SSH.environment + """
+            if [ -n "${ZSH_VERSION-}" ]; then unsetopt EQUALS; fi
+            command -v tmux >/dev/null 2>&1 || exit 127
+            if tmux has-session -t =\(q) 2>/dev/null; then
+              exec tmux attach-session -t =\(q)
+            fi
+            \(missing)
+            """
+        }
+        let missing = allowRecreate
+            ? "printf '%s\\n' \(recreateNotice)\nexec zmx attach \(q)"
+            : "echo \(endedNotice)\nexit 1"
+        let endedAction = allowRecreate
+            ? "zmx kill \(q) --force >/dev/null 2>&1 || true\n  " + missing.replacingOccurrences(of:"\n",with:"\n  ")
+            : "echo \(endedNotice)\n  exit 1"
+        return SSH.environment + #"""
+        command -v zmx >/dev/null 2>&1 || exit 127
+        zmx_state=$(
+        zmx list 2>/dev/null | RELAY_TARGET=\#(q) awk -F '\t' '
+          {sub(/^[ ]*/, "", $1)}
+          $1 == ("name=" ENVIRON["RELAY_TARGET"]) {
+            ended=0
+            for (i=2; i<=NF; i++) if ($i ~ /^ended=/) ended=1
+            print (ended ? "ended" : "live")
+            found=1; exit
+          }
+          END { if (!found) print "missing" }'
+        )
+        if [ "$zmx_state" = "live" ]; then
+          exec zmx attach \#(q)
+        elif [ "$zmx_state" = "ended" ]; then
+          \#(endedAction)
+        elif zmx list --short 2>/dev/null | grep -Fxq -- \#(q); then
+          exec zmx attach \#(q)
+        else
+          \#(missing)
+        fi
+        """#
     }
 
     func terminationCommand() throws -> String {

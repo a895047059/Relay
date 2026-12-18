@@ -321,6 +321,7 @@ extension RelayLanguage {
         "{0}h": "{0}时",
         "{0}m": "{0}分",
         "A session with this name already exists. Refresh and open it.": "同名会话已存在，请刷新后再打开。",
+        "Original session ended. Starting a fresh session with the same name…": "原会话已结束，正在为你重新建立同名会话…",
         "Session ended. Go back and refresh the list.": "会话已结束，请返回刷新列表。",
         "No session list returned. You can still connect via SSH.": "这台主机没有返回会话列表。可以直接打开 SSH。",
         "The bundled installer does not support this server.": "这台服务器暂不支持内置安装包。",

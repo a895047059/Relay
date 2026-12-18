@@ -321,6 +321,7 @@ extension RelayLanguage {
         "{0}h": "{0}시간",
         "{0}m": "{0}분",
         "A session with this name already exists. Refresh and open it.": "이 이름을 가진 세션이 이미 존재합니다. 새로 고침하고 엽니다.",
+        "Original session ended. Starting a fresh session with the same name…": "기존 세션이 종료되었습니다. 같은 이름으로 새 세션을 시작하는 중…",
         "Session ended. Go back and refresh the list.": "세션이 종료되었습니다. 돌아가서 목록을 새로 고치세요.",
         "No session list returned. You can still connect via SSH.": "반환된 세션 목록이 없습니다. SSH를 통해 계속 연결할 수 있습니다.",
         "The bundled installer does not support this server.": "번들 설치 프로그램은 이 서버를 지원하지 않습니다.",

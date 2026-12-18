@@ -168,22 +168,22 @@ enum Sheet: String,Identifiable {
             busy=false
         }
     }
-    func open(_ h:Host,_ entry:RemoteSession,create:Bool=false, codex:Bool=false) {
+    func open(_ h:Host,_ entry:RemoteSession,create:Bool=false, codex:Bool=false,allowRecreate:Bool=true) {
         if entry.kind != .plain,let existing=consoles.first(where:{$0.host.sameDestination(as:h) && $0.item.id==entry.id && !$0.ended}) {
             activate(existing);return
         }
         if entry.kind != .plain {
             consoles.removeAll { $0.ended && $0.host.sameDestination(as:h) && $0.item.id==entry.id }
         }
-        let console=makeConsole(h,entry,create:create,codex:codex)
+        let console=makeConsole(h,entry,create:create,codex:codex,allowRecreate:!create && allowRecreate)
         consoles.append(console);activate(console)
     }
-    func makeConsole(_ h:Host,_ entry:RemoteSession,create:Bool,codex:Bool,resuming:Bool=false,localShell:LocalShell?=nil)->Console {
+    func makeConsole(_ h:Host,_ entry:RemoteSession,create:Bool,codex:Bool,resuming:Bool=false,allowRecreate:Bool=false,localShell:LocalShell?=nil)->Console {
         var endpoint=h
         if let (known,platform)=platforms[h.id],known.sameDestination(as:h),!platform.hasPrefix("macos-") {
             endpoint.unlockID=nil;endpoint.reuseLoginForUnlock=nil
         }
-        let console=Console(host:endpoint,item:entry,create:create,codex:codex,resuming:resuming,localShell:localShell)
+        let console=Console(host:endpoint,item:entry,create:create,codex:codex,resuming:resuming,allowRecreate:allowRecreate,localShell:localShell)
         console.apply(theme,contrast:contrast)
         console.closeRequested={ [weak self, weak console] in
             if let self,let console,active === console {close(console)}
@@ -193,6 +193,10 @@ enum Sheet: String,Identifiable {
         console.onSessionChange={ [weak self,weak console] in
             guard let console else {return}
             self?.recovery?.changed(console)
+        }
+        console.onNeedsNegotiation={ [weak self,weak console] in
+            guard let self,let console,self.active === console,!console.autoNegotiated else {return}
+            self.negotiate(console,automatic:true)
         }
         console.isViewing={ [weak self,weak console] in
             guard let console,self?.active === console,let win=console.terminal.window else {return false}
@@ -209,6 +213,10 @@ enum Sheet: String,Identifiable {
         if !c.isLocal {
             selected=hosts.first{$0.id==c.host.id} ?? c.host
             store.set(c.host.id,forKey:"lastHost")
+        }
+        if !c.isLocal,c.ended,c.needsNegotiation,!c.autoNegotiated {
+            negotiate(c,automatic:true)
+            return
         }
         recovery?.save()
         DispatchQueue.main.async { [weak self] in if self?.active === c {c.focus()} }
@@ -233,14 +241,33 @@ enum Sheet: String,Identifiable {
             guard c.ended,consoles.contains(c) else {return}
             consoles.removeAll{$0===c};c.stop();openLocal();return
         }
-        guard consoles.contains(c),let h=hosts.first(where:{$0.id==c.host.id}),
+        negotiate(c,automatic:false)
+    }
+    private func negotiate(_ c:Console,automatic:Bool) {
+        guard let index=consoles.firstIndex(where:{$0.id==c.id}),
+              let h=hosts.first(where:{$0.id==c.host.id}),
               h.sameDestination(as:c.host),h.custom==c.host.custom else {
-            sessionError=tr("Server settings changed. Reopen it from the server list.")
+            if !automatic {
+                sessionError=tr("Server settings changed. Reopen it from the server list.")
+            }
             return
         }
-        consoles.removeAll{$0.id==c.id}
+        let wasActive = active === c
         let restartCreation=c.requestedCreation && !c.started
-        c.stop();open(h,c.item,create:restartCreation,codex:restartCreation && c.requestedCodex)
+        var target=c.item
+        if !restartCreation { target.instance="" }
+        let next=makeConsole(h,target,create:restartCreation,codex:restartCreation && c.requestedCodex,allowRecreate:!restartCreation)
+        next.autoNegotiated=automatic
+        next.lastOpened=c.lastOpened
+        next.restoreLastAction(c.lastAction)
+        next.resizeFont(fontSize)
+        if c.terminal.frame.size.width > 120 && c.terminal.frame.size.height > 60 {
+            next.terminal.setFrameSize(c.terminal.frame.size)
+        }
+        c.stop()
+        consoles[index]=next
+        if wasActive { activate(next) }
+        else { recovery?.save() }
     }
     func jump(_ number:Int) {
         let ordered=openServers().flatMap(\.sessions)

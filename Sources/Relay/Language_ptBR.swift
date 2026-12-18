@@ -321,6 +321,7 @@ extension RelayLanguage {
         "{0}h": "{0}h",
         "{0}m": "{0}m",
         "A session with this name already exists. Refresh and open it.": "Já existe uma sessão com este nome. Atualize e abra-o.",
+        "Original session ended. Starting a fresh session with the same name…": "A sessão original terminou. Iniciando uma nova sessão com o mesmo nome…",
         "Session ended. Go back and refresh the list.": "A sessão terminou. Volte e atualize a lista.",
         "No session list returned. You can still connect via SSH.": "Nenhuma lista de sessões foi retornada. Você ainda pode se conectar via SSH.",
         "The bundled installer does not support this server.": "O instalador incluído não oferece suporte a este servidor.",
