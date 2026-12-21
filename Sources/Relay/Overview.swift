@@ -114,24 +114,27 @@ struct ConsoleScreen:View {
             Divider()
             HStack(spacing:10) {
                 Circle().fill(c.ended ? Color.gray:c.connected ? chrome.jade:Color.orange).frame(width:7,height:7)
-                Text(c.connectionLabel).foregroundStyle(chrome.quiet)
+                Text(c.connectionLabel).foregroundStyle(chrome.quiet).lineLimit(1).truncationMode(.tail)
                 if !c.info.isEmpty {
                     Text(c.info).foregroundStyle(chrome.quiet).lineLimit(1).truncationMode(.middle).help(c.info)
-                    if c.pendingPaths != nil && !c.ended {Button(tr("Insert Path")){c.insertPaths()}.fixedSize()}
+                    if c.pendingPaths != nil && !c.ended {Button(tr("Insert Path")){c.insertPaths()}.lineLimit(1).fixedSize(horizontal:true,vertical:false)}
                     Tool("xmark",tr("Dismiss")){c.info="";c.pendingPaths=nil}
                 } else if !c.subtitle.isEmpty {
                     Text(verbatim:c.subtitle).foregroundStyle(chrome.quiet).lineLimit(1).truncationMode(.middle)
                 }
                 Spacer(minLength:5)
                 Button {c.frameFocus()} label:{
-                    Text(c.frameSelected ? tr("Esc to return"):tr("Select border")).font(.system(size:12,weight:.medium))
+                    Text(c.frameSelected ? tr("Esc to return"):tr("Select border")).font(.system(size:12,weight:.medium)).lineLimit(1)
                 }.buttonStyle(.plain).foregroundStyle(c.frameSelected ? chrome.brand:chrome.quiet)
+                    .fixedSize(horizontal:true,vertical:false)
                     .help(tr("Press ⌃ Esc to go back, or click the border and press Esc. Type to continue."))
                 if c.ended || c.waiting && c.item.kind != .plain {
                     Button(c.isLocal ? tr("Reopen"):tr("Reconnect")){m.reconnect(c)}.buttonStyle(.borderedProminent)
+                        .lineLimit(1).fixedSize(horizontal:true,vertical:false)
                 } else {
-                    Button{c.answer()}label:{Label(c.question ? tr("Awaiting reply"):tr("View Question"),systemImage:c.question ? "questionmark.bubble.fill":"questionmark.bubble")}
+                    Button{c.answer()}label:{Label(c.question ? tr("Awaiting reply"):tr("View Question"),systemImage:c.question ? "questionmark.bubble.fill":"questionmark.bubble").lineLimit(1)}
                         .buttonStyle(.bordered).tint(c.question ? chrome.brand:chrome.quiet)
+                        .fixedSize(horizontal:true,vertical:false)
                         .help(tr("Send Alt + ↑ to open pending Codex questions"))
                     Tool(c.localSelection ? "selection.pin.in.out":"character.cursor.ibeam",c.localSelection ? tr("Restore mouse interaction"):tr("Select text with the mouse or hold Shift and drag")){c.toggleSelect()}
                         .foregroundStyle(c.localSelection ? chrome.brand:chrome.ink)
@@ -141,7 +144,7 @@ struct ConsoleScreen:View {
                     Tool("plus.magnifyingglass",tr("Increase Text Size")){m.zoom(1)}
                 }
                 Tool("xmark.circle",c.isLocal ? tr("Close Local Terminal"):c.ended ? tr("Close Terminal"):tr("Disconnect")){m.close(c)}
-            }.font(.system(size:12)).padding(.horizontal,18).frame(height:44)
+            }.lineLimit(1).font(.system(size:12)).padding(.horizontal,18).frame(height:44)
                 .background(chrome.surface.opacity(m.chromeAlpha).contentShape(Rectangle()).onTapGesture{c.focus()})
             if !c.unlockNotice.isEmpty && !c.ended {
                 HStack(spacing:8) {
@@ -162,7 +165,7 @@ struct ConsoleScreen:View {
                           background:TerminalTheme.rgb(m.theme.bg),opacity:m.effectiveTerminalOpacity,
                           padding:m.terminalPadding,back:{if m.active===c {m.back()}})
                 .overlay {
-                    if !c.ended {UploadOverlay(meter:c.uploadMeter,terminal:c.terminal)}
+                    if !c.ended {UploadOverlay(meter:c.uploadMeter,terminal:c.terminal,topInset:m.terminalPadding.inset.height)}
                 }
                 .overlay(RoundedRectangle(cornerRadius:9,style:.continuous).strokeBorder(frameBorder,lineWidth:c.frameSelected ? 2:1).allowsHitTesting(false))
                 .padding(.horizontal,9).padding(.bottom,9)

@@ -44,7 +44,7 @@ struct SessionTarget:Equatable {
     /// and optionally starts a fresh clean session with the same name without
     /// replaying startup commands.
     func connectCommand(allowRecreate:Bool=true)->String {
-        guard entry.kind != .plain,RemoteSession.validName(entry.name) else {return "exit 1"}
+        guard entry.kind != .plain,RemoteSession.validName(entry.name,for:entry.kind) else {return "exit 1"}
         let q=SSH.quote(entry.name)
         let recreateNotice=SSH.quote(tr("Original session ended. Starting a fresh session with the same name…"))
         let endedNotice=SSH.quote(tr("Session ended. Go back and refresh the list."))

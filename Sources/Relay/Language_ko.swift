@@ -80,6 +80,7 @@ extension RelayLanguage {
         "Session name": "세션 이름",
         "A session with this name already exists. Open it from the list.": "이 이름을 가진 세션이 이미 존재합니다. 목록에서 엽니다.",
         "Use 1–64 bytes of letters, numbers, underscores or hyphens. Start with a letter or number.": "1~64바이트의 문자, 숫자, 밑줄, 하이픈을 사용하세요. 문자나 숫자로 시작하세요.",
+        "tmux session names cannot contain periods (.).": "tmux 세션 이름에는 마침표(.)를 포함할 수 없습니다.",
         "Session type": "세션 유형",
         "Start Codex directly": "Codex를 직접 시작하세요",
         "Requires Codex on the server. Quitting Codex ends this session.": "서버에 Codex가 필요합니다. Codex를 종료하면 이 세션이 종료됩니다.",

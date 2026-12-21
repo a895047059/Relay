@@ -1,4 +1,5 @@
 import Foundation
+import WebKit
 import XCTest
 @testable import Relay
 
@@ -16,8 +17,97 @@ final class PreviewTests:XCTestCase {
         XCTAssertEqual(RemotePreview.kind("清单.PDF"),.pdf)
         XCTAssertEqual(RemotePreview.kind("a.xlsx"),.quick)
         XCTAssertNil(RemotePreview.kind("a.dmg"))
-        XCTAssertEqual(RemotePreview.detect(Data("  <!DOCTYPE html>\n<title>Hello</title>".utf8),path:"report.txt"),.html)
-        XCTAssertEqual(RemotePreview.detect(Data("<?xml version='1.0'?><svg/>".utf8),path:"test.xml"),.svg)
+        XCTAssertEqual(RemotePreview.detect(Data("  <!DOCTYPE html>\n<title>Hello</title>".utf8),path:"report.txt"),.text)
+        XCTAssertEqual(RemotePreview.detect(Data("<?xml version='1.0'?><svg/>".utf8),path:"test.xml"),.text)
+        XCTAssertEqual(RemotePreview.detect(Data("%PDF-1.7\n".utf8),path:"notes.md"),.text)
+        XCTAssertEqual(RemotePreview.detect(Data("  <!DOCTYPE html>\n<title>Hello</title>".utf8),path:"report"),.html)
+        XCTAssertEqual(RemotePreview.detect(Data("<?xml version='1.0'?><svg/>".utf8),path:"icon"),.svg)
+        XCTAssertEqual(RemotePreview.detect(Data("%PDF-1.7\n".utf8),path:"doc"),.pdf)
+    }
+
+    @MainActor func testStaticDocumentHardening() async throws {
+        let policy=StaticDocument.Policy()
+        let view=StaticDocument.makeWebView(coordinator:policy)
+        XCTAssertFalse(view.allowsLinkPreview)
+        XCTAssertTrue(view.navigationDelegate === policy)
+        XCTAssertTrue(view.uiDelegate === policy)
+        XCTAssertFalse(view.configuration.defaultWebpagePreferences.allowsContentJavaScript)
+        XCTAssertFalse(view.configuration.preferences.javaScriptCanOpenWindowsAutomatically)
+
+        let html=Data("<!doctype html>\n<html lang=\"en\"><link rel=\"dns-prefetch\" href=\"//leak.example\"><script>alert(1)</script></html>".utf8)
+        let hardened=String(decoding:StaticDocument.hardenedHTML(html),as:UTF8.self)
+        let cspRange=try XCTUnwrap(hardened.range(of:"Content-Security-Policy"))
+        let prefetchRange=try XCTUnwrap(hardened.range(of:"dns-prefetch"))
+        XCTAssertLessThan(cspRange.lowerBound,prefetchRange.lowerBound)
+        XCTAssertTrue(hardened.contains("default-src 'none'"))
+        XCTAssertTrue(hardened.contains("script-src 'none'"))
+
+        let fragment=String(decoding:StaticDocument.hardenedHTML(Data("\u{feff}<link rel=\"dns-prefetch\" href=\"//x\">".utf8)),as:UTF8.self)
+        XCTAssertLessThan(try XCTUnwrap(fragment.range(of:"Content-Security-Policy")).lowerBound,
+                          try XCTUnwrap(fragment.range(of:"dns-prefetch")).lowerBound)
+
+        let rulesData=Data(StaticDocument.contentRuleListJSON.utf8)
+        let parsed=try JSONSerialization.jsonObject(with:rulesData) as? [[String:Any]]
+        XCTAssertEqual(parsed?.count,12)
+        XCTAssertFalse(StaticDocument.contentRuleListJSON.lowercased().contains("svg"))
+        let storeDir=try folder()
+        let store=try XCTUnwrap(WKContentRuleListStore(url:storeDir))
+        let list=try await store.compileContentRuleList(forIdentifier:StaticDocument.contentRuleListID,encodedContentRuleList:StaticDocument.contentRuleListJSON)
+        XCTAssertNotNil(list)
+    }
+
+    func testPixelBombRejectedAndSmallPNGAccepted() throws {
+        let dir=try folder()
+        // Minimal valid PNG header claiming 10000x10000 pixels (100M > 64M cap)
+        func pngChunk(_ type:String,_ data:[UInt8]) -> [UInt8] {
+            var bytes=[UInt8]()
+            var len=UInt32(data.count).bigEndian
+            withUnsafeBytes(of:&len) {bytes.append(contentsOf:$0)}
+            let typeBytes=Array(type.utf8)
+            bytes.append(contentsOf:typeBytes)
+            bytes.append(contentsOf:data)
+            var crc:UInt32 = 0xffffffff
+            for b in typeBytes+data {
+                crc ^= UInt32(b)
+                for _ in 0..<8 {crc = (crc & 1) != 0 ? (0xedb88320 ^ (crc >> 1)) : (crc >> 1)}
+            }
+            var finalCrc=(~crc).bigEndian
+            withUnsafeBytes(of:&finalCrc) {bytes.append(contentsOf:$0)}
+            return bytes
+        }
+        var ihdr=[UInt8]()
+        var w=UInt32(10000).bigEndian, h=UInt32(10000).bigEndian
+        withUnsafeBytes(of:&w) {ihdr.append(contentsOf:$0)}
+        withUnsafeBytes(of:&h) {ihdr.append(contentsOf:$0)}
+        ihdr.append(contentsOf:[8,2,0,0,0])
+        var bomb:[UInt8]=[0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]
+        bomb.append(contentsOf:pngChunk("IHDR",ihdr))
+        bomb.append(contentsOf:pngChunk("IEND",[]))
+        let bombURL=dir.appendingPathComponent("bomb.png")
+        try Data(bomb).write(to:bombURL)
+        let bombRef=try PreviewReference(bombURL)
+        XCTAssertThrowsError(try RemotePreview.read(bombRef,path:bombURL.path))
+
+        // Valid 1x1 PNG should still decode
+        let smallPNG=try XCTUnwrap(Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        let smallURL=dir.appendingPathComponent("ok.png")
+        try smallPNG.write(to:smallURL)
+        let smallRef=try PreviewReference(smallURL)
+        let preview=try RemotePreview.read(smallRef,path:smallURL.path)
+        if case .image(let img)=preview.body {
+            XCTAssertEqual(img.width,1); XCTAssertEqual(img.height,1)
+        } else { XCTFail("Expected decoded image") }
+    }
+
+    func testZeroBudgetEvictsZeroByteFile() throws {
+        let dir=try folder()
+        var lease:PreviewLease?=try PreviewCache.create(path:"empty.txt",root:dir)
+        let url=try XCTUnwrap(lease?.url)
+        PreviewCache.clean(root:dir,budget:0)
+        XCTAssertTrue(fm.fileExists(atPath:url.path))
+        lease=nil
+        PreviewCache.clean(root:dir,budget:0)
+        XCTAssertFalse(fm.fileExists(atPath:url.path))
     }
     func testAgeLimitAndPinning() throws {
         let dir=try folder(),keep=dir.appendingPathComponent("other.txt")

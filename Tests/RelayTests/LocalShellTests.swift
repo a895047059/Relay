@@ -43,4 +43,17 @@ final class LocalShellTests:XCTestCase {
         XCTAssertTrue(m.closing===second)
         m.close(second,force:true);m.close(first,force:true);m.close(remote,force:true)
     }
+
+    func testLocalShellCannotAccessAskPassSecrets() {
+        let stolenID=UUID().uuidString
+        let fakeEnv=[
+            "HOME":NSHomeDirectory(),
+            "SHELL":"/bin/zsh",
+            "RELAY_ASK_ID":stolenID,
+            "RELAY_ALLOW_CONFIRM":"1"
+        ]
+        XCTAssertNil(LoginStore.resolveAskPassSecret(id:stolenID,prompt:"root@127.0.0.1's password:",environment:fakeEnv))
+        XCTAssertFalse(LoginStore.canConfirmAskPass(id:stolenID,prompt:"fingerprint yes/no",environment:fakeEnv))
+        XCTAssertFalse(LoginStore.isOurSSH())
+    }
 }

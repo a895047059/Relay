@@ -31,17 +31,38 @@ enum LoginStore {
         CredentialRequest(action:.read,account:id).send()
     }
     static func configure(_ host:Host,environment:inout [String:String],interactive:Bool) {
+        environment.removeValue(forKey:"SSH_ASKPASS")
+        environment.removeValue(forKey:"SSH_ASKPASS_REQUIRE")
+        environment.removeValue(forKey:"RELAY_ASK_ID")
+        environment.removeValue(forKey:"RELAY_ASK_TOKEN")
+        environment.removeValue(forKey:"RELAY_ASK_SOCKET")
+        environment.removeValue(forKey:"RELAY_ALLOW_CONFIRM")
         guard host.method == .password,let id=host.secretID,
-              let path=Bundle.main.executablePath else {return}
+              let path=Bundle.main.executablePath,
+              let ticket=AskPassBroker.shared.issue(secretID:id,interactive:interactive) else {return}
         environment["SSH_ASKPASS"]=path
         environment["SSH_ASKPASS_REQUIRE"]="force"
         environment["RELAY_ASK_ID"]=id
+        environment["RELAY_ASK_TOKEN"]=ticket.token
+        environment["RELAY_ASK_SOCKET"]=ticket.socketPath
         environment["RELAY_ALLOW_CONFIRM"]=interactive ? "1":"0"
     }
     private static func executable(_ pid:pid_t) -> String {
         var bytes=[CChar](repeating:0,count:4096)
         guard proc_pidpath(pid,&bytes,4096)>0 else {return ""}
         return String(cString:bytes)
+    }
+    // Verify Relay(root) -> /usr/bin/ssh -> Relay(askPass) with exact parent PID binding.
+    static func verifyAskPassPeer(_ peerPID:pid_t,expectedRootPID:pid_t) -> Bool {
+        let own=executable(expectedRootPID)
+        guard !own.isEmpty,peerPID>1,executable(peerPID)==own else {return false}
+        var peerInfo=proc_bsdinfo(),sshInfo=proc_bsdinfo()
+        let length=Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(peerPID,PROC_PIDTBSDINFO,0,&peerInfo,length)==length else {return false}
+        let sshPID=pid_t(peerInfo.pbi_ppid)
+        guard sshPID>1,executable(sshPID)=="/usr/bin/ssh",
+              proc_pidinfo(sshPID,PROC_PIDTBSDINFO,0,&sshInfo,length)==length else {return false}
+        return pid_t(sshInfo.pbi_ppid)==expectedRootPID
     }
     // The only supported helper chain is the same Relay executable → system ssh → this executable.
     static func isOurSSH() -> Bool {
@@ -53,12 +74,27 @@ enum LoginStore {
         let own=executable(getpid())
         return !own.isEmpty && executable(pid_t(info.pbi_ppid))==own
     }
+    static func canConfirmAskPass(id:String,prompt:String,environment:[String:String]) -> Bool {
+        guard UUID(uuidString:id) != nil,
+              environment["RELAY_ALLOW_CONFIRM"]=="1",
+              prompt.contains("fingerprint"),
+              let socketPath=environment["RELAY_ASK_SOCKET"],
+              let token=environment["RELAY_ASK_TOKEN"] else {return false}
+        return AskPassBroker.request(action:.confirm,socketPath:socketPath,token:token,secretID:id) != nil
+    }
+    static func resolveAskPassSecret(id:String,prompt:String,environment:[String:String]) -> Data? {
+        guard UUID(uuidString:id) != nil,
+              prompt.lowercased().trimmingCharacters(in:.whitespacesAndNewlines).hasSuffix("password:"),
+              let socketPath=environment["RELAY_ASK_SOCKET"],
+              let token=environment["RELAY_ASK_TOKEN"] else {return nil}
+        return AskPassBroker.request(action:.password,socketPath:socketPath,token:token,secretID:id)
+    }
     @MainActor static func askPass(_ id:String) -> Never {
         let env=ProcessInfo.processInfo.environment
         guard isOurSSH(), CommandLine.arguments.count==2,UUID(uuidString:id) != nil else {exit(1)}
         let prompt=CommandLine.arguments[1]
         if prompt.contains("yes/no") || env["SSH_ASKPASS_PROMPT"]=="confirm" {
-            guard env["RELAY_ALLOW_CONFIRM"]=="1",prompt.contains("fingerprint") else {exit(1)}
+            guard canConfirmAskPass(id:id,prompt:prompt,environment:env) else {exit(1)}
             let app=NSApplication.shared
             app.setActivationPolicy(.accessory);app.activate(ignoringOtherApps:true)
             let panel=NSAlert()
@@ -68,8 +104,8 @@ enum LoginStore {
             guard panel.runModal() == .alertSecondButtonReturn else {exit(1)}
             print("yes");exit(0)
         }
-        guard prompt.lowercased().trimmingCharacters(in:.whitespacesAndNewlines).hasSuffix("password:"),
-              let data=password(id) else {exit(1)}
+        guard let data=resolveAskPassSecret(id:id,prompt:prompt,environment:env) else {exit(1)}
+        _=fcntl(STDOUT_FILENO,F_SETNOSIGPIPE,1)
         FileHandle.standardOutput.write(data)
         FileHandle.standardOutput.write(Data([10]))
         exit(0)

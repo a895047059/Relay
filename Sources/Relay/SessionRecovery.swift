@@ -13,48 +13,75 @@ extension Workspace {
 /// An open tab outlives its local SSH process. Only explicitly closed tabs and
 /// confirmed remote exits leave the workspace. Never recreate a remote job.
 @MainActor final class SessionRecovery {
-    static let key="openSessions.v2"
+    nonisolated static let key="openSessions.v2"
+    private struct PendingRetry {
+        let id:UUID
+        let task:Task<Void,Never>
+        var sleeping:Bool
+    }
     private weak var model:Workspace?
     private let build:Int
+    private let delays:[Int]
+    private let inspect:@Sendable (Host) async throws -> Inventory
     private var unavailable:[UpdateSessions.Tab]=[]
     private let network=NWPathMonitor()
     private var wake:NSObjectProtocol?
-    private var pending=[Host:Task<Void,Never>]()
+    private var pending=[String:PendingRetry]()
     private var actionSave:Task<Void,Never>?
     private var lastActionAt:ContinuousClock.Instant?
     private var suspended=false
     private var writable=true
-    private static let delays=[2,5,15,30,60]
+    private var monitoring=false
+    nonisolated private static let defaultDelays=[2,5,15,30,60]
 
-    init(_ model:Workspace,build:Int) {
+    var isMonitoring:Bool { monitoring }
+
+    init(_ model:Workspace,build:Int,delays:[Int]=SessionRecovery.defaultDelays,
+         inspect:@escaping @Sendable (Host) async throws -> Inventory = { try await SSH.inspect($0) }) {
         self.model=model
         self.build=build
+        self.delays=delays
+        self.inspect=inspect
+    }
+
+    private static func decodeSnapshot(from store:UserDefaults)->UpdateSessions? {
+        for key in [Self.key,UpdateSessions.key] {
+            if let data=store.data(forKey:key),
+               let snapshot=try? JSONDecoder().decode(UpdateSessions.self,from:data),
+               snapshot.buildNumber>0 {
+                return snapshot
+            }
+        }
+        return nil
     }
 
     func start() {
         guard let model else {return}
-        let store=model.store
-        let data=store.data(forKey:Self.key) ?? store.data(forKey:UpdateSessions.key)
-        if let data,let snapshot=try? JSONDecoder().decode(UpdateSessions.self,from:data),
-           snapshot.buildNumber>0 {
-            guard snapshot.buildNumber<=build else {writable=false;return}
-            // Keep imported hosts whose SSH config wasn't mounted at launch.
-            unavailable=snapshot.tabs.filter { tab in
-                !model.hosts.contains(where:{$0.id==tab.hostID})
+        if let snapshot=Self.decodeSnapshot(from:model.store) {
+            if snapshot.buildNumber>build {
+                writable=false
+            } else {
+                // Keep imported hosts whose SSH config wasn't mounted at launch.
+                unavailable=snapshot.tabs.filter { tab in
+                    !model.hosts.contains(where:{$0.id==tab.hostID})
+                }
+                model.resumeAfterUpdate(snapshot.tabs)
+                save()
             }
-            model.resumeAfterUpdate(snapshot.tabs)
-            save()
         }
+        monitoring=true
         wake=NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.didWakeNotification,
                                                                object:nil,queue:.main) { [weak self] _ in
             Task { @MainActor in self?.networkReturned() }
         }
-        network.pathUpdateHandler={ [weak self] path in
-            Task { @MainActor in
-                guard let self else {return}
-                let wasOffline=self.suspended
-                self.suspended=path.status != .satisfied
-                if wasOffline && !self.suspended {self.networkReturned()}
+        network.pathUpdateHandler={ [weak self] _ in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self,self.model != nil else {return}
+                    let wasOffline=self.suspended
+                    self.suspended=self.network.currentPath.status != .satisfied
+                    if wasOffline && !self.suspended {self.networkReturned()}
+                }
             }
         }
         network.start(queue:DispatchQueue(label:"Relay.network"))
@@ -62,8 +89,10 @@ extension Workspace {
 
     func save() {
         guard writable,let model else {return}
+        let knownHostIDs=Set(model.hosts.map(\.id))
+        unavailable.removeAll { knownHostIDs.contains($0.hostID) }
         let tabs=model.consoles.compactMap { c -> UpdateSessions.Tab? in
-            guard c.item.hasInstanceID,!c.ended || c.disconnected,
+            guard c.item.hasInstanceID,!c.ended || c.disconnected || c.needsNegotiation,
                   model.hosts.contains(where:{$0.sameDestination(as:c.host) && $0.custom==c.host.custom})
                   else {return nil}
             return .capture(c,active:c===model.active)
@@ -93,10 +122,11 @@ extension Workspace {
 
     func shutdown() {
         save()
+        monitoring=false
         network.cancel()
-        if let wake {NSWorkspace.shared.notificationCenter.removeObserver(wake)}
-        actionSave?.cancel()
-        for task in pending.values {task.cancel()}
+        if let wake {NSWorkspace.shared.notificationCenter.removeObserver(wake);self.wake=nil}
+        actionSave?.cancel();actionSave=nil
+        for entry in pending.values {entry.task.cancel()}
         pending.removeAll()
         model=nil
     }
@@ -106,66 +136,105 @@ extension Workspace {
         save()
         guard c.disconnected else {return}
         // A rejected credential or host key needs user action. Don't keep trying.
-        let tail=c.terminal.visibleRowsText(0..<256).suffix(10).joined(separator:" ")
+        let tail=c.terminal.visibleTailNonEmptyText(limit:12).joined(separator:" ")
         if ["Permission denied","Host key verification","IDENTIFICATION HAS CHANGED","Too many authentication failures"]
             .contains(where:tail.contains) {
             c.reconnectAttempts=0
             return
         }
         c.retryPending=true
-        schedule(c.host)
+        schedule(c.host.id)
     }
 
-    private func waiting(_ host:Host)->[Console] {
-        guard let model,model.hosts.contains(where:{$0.sameDestination(as:host) && $0.custom==host.custom}) else {return []}
-        return model.consoles.filter {$0.host==host && $0.ended && $0.disconnected && $0.retryPending}
-    }
-
-    private func networkReturned() {
-        guard let model else {return}
-        for c in model.consoles where c.disconnected {
-            if c.reconnectAttempts>=Self.delays.count {
-                c.reconnectAttempts=0
-                c.retryPending=true
+    private func waiting(_ hostID:String)->[Console] {
+        guard let model else {return []}
+        guard let current=model.hosts.first(where:{$0.id==hostID}) else {
+            for c in model.consoles where c.host.id==hostID && c.retryPending {
+                c.retryPending=false;c.reconnectAttempts=0
             }
-            if c.retryPending {schedule(c.host)}
+            return []
+        }
+        var eligible=[Console]()
+        for c in model.consoles where c.host.id==hostID && c.ended && c.disconnected && c.retryPending {
+            if current.sameDestination(as:c.host) && current.custom==c.host.custom {
+                eligible.append(c)
+            } else {
+                c.retryPending=false;c.reconnectAttempts=0
+            }
+        }
+        return eligible
+    }
+
+    func networkReturned() {
+        guard let model,!suspended else {return}
+        var hostIDs=Set<String>()
+        for c in model.consoles where c.ended && c.disconnected {
+            c.reconnectAttempts=0
+            c.retryPending=true
+            hostIDs.insert(c.host.id)
+        }
+        for hostID in hostIDs {
+            if let existing=pending[hostID],existing.sleeping {
+                existing.task.cancel()
+                pending.removeValue(forKey:hostID)
+            }
+            schedule(hostID,immediate:true)
         }
     }
 
     // Multiple panes on the same server share one read-only probe. Re-read
     // the current tabs after every await in case the user closed or replaced one.
-    private func schedule(_ host:Host) {
-        guard pending[host]==nil,!suspended,let count=waiting(host).map(\.reconnectAttempts).min() else {return}
-        guard count<Self.delays.count else {
-            for c in waiting(host) {c.retryPending=false}
+    private func schedule(_ hostID:String,immediate:Bool=false) {
+        guard pending[hostID]==nil,!suspended,let count=waiting(hostID).map(\.reconnectAttempts).min() else {return}
+        guard count<delays.count else {
+            for c in waiting(hostID) {c.retryPending=false}
             return
         }
-        pending[host]=Task { [weak self] in
-            do {try await Task.sleep(for:.seconds(Self.delays[count]))} catch {return}
-            guard let self else {return}
-            defer {self.pending[host]=nil;self.schedule(host)}
-            let batch=self.waiting(host)
-            guard !self.suspended,!batch.isEmpty,let current=self.model?.hosts.first(where:{$0.id==host.id}) else {return}
+        let token=UUID()
+        let delay=immediate ? 0 : delays[count]
+        let probe=inspect
+        let task=Task { [weak self] in
+            if delay>0 {
+                do {try await Task.sleep(for:.seconds(delay))} catch {return}
+            }
+            guard let self,!Task.isCancelled,self.pending[hostID]?.id==token else {return}
+            self.pending[hostID]?.sleeping=false
+            defer {
+                if self.pending[hostID]?.id==token {
+                    self.pending[hostID]=nil
+                    self.schedule(hostID)
+                }
+            }
+            let batch=self.waiting(hostID)
+            guard !self.suspended,!batch.isEmpty,let current=self.model?.hosts.first(where:{$0.id==hostID}) else {return}
             for c in batch {c.reconnectAttempts+=1}
             do {
-                let inventory=try await SSH.inspect(current)
-                guard self.model?.hosts.contains(current)==true else {return}
-                for c in self.waiting(host) where batch.contains(c) {
-                    self.resume(c,host:current,inventory:inventory)
+                let inventory=try await probe(current)
+                guard !Task.isCancelled,self.model?.hosts.contains(current)==true else {return}
+                var background=[Console]()
+                for c in self.waiting(hostID) where batch.contains(c) {
+                    if let next=self.resume(c,host:current,inventory:inventory) {
+                        background.append(next)
+                    }
+                }
+                if !background.isEmpty {
+                    self.model?.launchBackgroundConsoles(background)
                 }
             } catch {
+                guard !Task.isCancelled else {return}
                 guard (error as? RemoteFailure)?.temporary != true else {return}
-                for c in self.waiting(host) where batch.contains(c) {
+                for c in self.waiting(hostID) where batch.contains(c) {
                     c.retryPending=false
                     c.reconnectAttempts=0
                     c.info=error.localizedDescription
                 }
             }
         }
+        pending[hostID]=PendingRetry(id:token,task:task,sleeping:delay>0)
     }
 
-    private func resume(_ c:Console,host:Host,inventory:Inventory) {
-        guard let model,let index=model.consoles.firstIndex(of:c) else {return}
+    private func resume(_ c:Console,host:Host,inventory:Inventory)->Console? {
+        guard let model,let index=model.consoles.firstIndex(of:c) else {return nil}
         let matched=inventory.entries.first(where:{$0.id==c.item.id && $0.instance==c.item.instance})
             ?? inventory.entries.first(where:{$0.id==c.item.id && $0.hasInstanceID})
         guard let live=matched else {
@@ -175,7 +244,7 @@ extension Workspace {
             c.info=tr("The original session ended or was replaced. Check the server.")
             save()
             if model.active === c { c.onNeedsNegotiation?() }
-            return
+            return nil
         }
         var target=c.item
         target.instance=live.instance
@@ -184,11 +253,14 @@ extension Workspace {
         next.lastOpened=c.lastOpened
         next.restoreLastAction(c.lastAction)
         next.resizeFont(model.fontSize)
-        next.terminal.setFrameSize(c.terminal.frame.size)
+        if c.terminal.frame.size.width > 120 && c.terminal.frame.size.height > 60 {
+            next.terminal.setFrameSize(c.terminal.frame.size)
+        }
         c.stop()
         model.consoles[index]=next
-        if model.active===c {model.active=next}
-        else {next.launch(background:true)}
+        let isForeground = model.active===c
+        if isForeground {model.active=next}
         save()
+        return isForeground ? nil : next
     }
 }

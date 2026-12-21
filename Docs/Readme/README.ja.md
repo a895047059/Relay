@@ -10,11 +10,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/a895047059/Relay/releases/download/v1.8.6/Relay-1.8.6-arm64.dmg"><img src="../Brand/Download-ja.png" height="46" alt="Mac 版をダウンロード (DMG)"></a>
+  <a href="https://github.com/a895047059/Relay/releases/download/v1.8.7/Relay-1.8.7-arm64.dmg"><img src="../Brand/Download-ja.png" height="46" alt="Mac 版をダウンロード (DMG)"></a>
 </p>
 
 <p align="center">
-  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.8.6">v1.8.6</a> · <a href="https://relay.resourse.cn/update/Relay-1.8.6-arm64.dmg">ミラーからダウンロード</a> · <a href="../../LICENSE">MIT</a>
+  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.8.7">v1.8.7</a> · <a href="https://relay.resourse.cn/update/Relay-1.8.7-arm64.dmg">ミラーからダウンロード</a> · <a href="../../LICENSE">MIT</a>
 </p>
 
 https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
@@ -25,7 +25,7 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 
 ## Relay のインストール
 
-**[Mac 版をダウンロード · DMG](https://github.com/a895047059/Relay/releases/download/v1.8.6/Relay-1.8.6-arm64.dmg)** · [ミラーからダウンロード](https://relay.resourse.cn/update/Relay-1.8.6-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.8.6/Relay-1.8.6-arm64.dmg.sha256)
+**[Mac 版をダウンロード · DMG](https://github.com/a895047059/Relay/releases/download/v1.8.7/Relay-1.8.7-arm64.dmg)** · [ミラーからダウンロード](https://relay.resourse.cn/update/Relay-1.8.7-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.8.7/Relay-1.8.7-arm64.dmg.sha256)
 
 ディスクイメージを開き、**Relay** を「アプリケーション」にドラッグします。初期設定は英語です。**⌘,** で設定を開き、**Language** から日本語など10言語を選べます。ターミナルは接続されたままです。デモは簡体字中国語です。
 
@@ -35,11 +35,11 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 <summary>SHA-256 ハッシュを照合する</summary>
 
 ```sh
-shasum -a 256 ~/Downloads/Relay-1.8.6-arm64.dmg
+shasum -a 256 ~/Downloads/Relay-1.8.7-arm64.dmg
 ```
 
 ```text
-a3361432f7f40601fb125669645f0189c4357c08c871ded1e3eed26f68bf9a8a
+ff2061ca9d7e80405b166e4061faa37fb9d3375009e42e80830783d449743cd0
 ```
 
 </details>

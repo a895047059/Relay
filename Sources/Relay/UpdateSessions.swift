@@ -20,6 +20,32 @@ struct UpdateSessions:Codable {
         let active:Bool
         let size:CGSize
 
+        init(hostID:String,destination:Data,kind:Kind,name:String,instance:String,
+             legacySymbols:Bool,lastOpened:UInt64,lastAction:Date,active:Bool,size:CGSize) {
+            self.hostID=hostID;self.destination=destination;self.kind=kind;self.name=name
+            self.instance=instance;self.legacySymbols=legacySymbols;self.lastOpened=lastOpened
+            self.lastAction=lastAction;self.active=active;self.size=size
+        }
+
+        private enum CodingKeys:String,CodingKey {
+            case hostID,destination,kind,name,instance,legacySymbols,lastOpened,lastAction,active,size
+        }
+
+        init(from decoder:Decoder) throws {
+            let c=try decoder.container(keyedBy:CodingKeys.self)
+            hostID=try c.decode(String.self,forKey:.hostID)
+            destination=try c.decode(Data.self,forKey:.destination)
+            kind=try c.decode(Kind.self,forKey:.kind)
+            name=try c.decode(String.self,forKey:.name)
+            instance=try c.decode(String.self,forKey:.instance)
+            legacySymbols=try c.decodeIfPresent(Bool.self,forKey:.legacySymbols) ?? true
+            lastOpened=try c.decodeIfPresent(UInt64.self,forKey:.lastOpened) ?? 0
+            lastAction=try c.decodeIfPresent(Date.self,forKey:.lastAction) ?? Date()
+            active=try c.decodeIfPresent(Bool.self,forKey:.active) ?? false
+            let decodedSize=(try? c.decodeIfPresent(CGSize.self,forKey:.size)) ?? .zero
+            size=(decodedSize.width.isFinite && decodedSize.height.isFinite) ? decodedSize : .zero
+        }
+
         @MainActor static func capture(_ c:Console,active:Bool)->Self {
             Self(hostID:c.host.id,destination:fingerprint(c.host),kind:c.item.kind,
                  name:c.item.name,instance:c.item.instance,legacySymbols:c.item.legacySymbols,
@@ -39,6 +65,24 @@ struct UpdateSessions:Codable {
     }
     let buildNumber:Int
     let tabs:[Tab]
+
+    init(buildNumber:Int,tabs:[Tab]) {
+        self.buildNumber=buildNumber
+        self.tabs=tabs
+    }
+
+    private enum CodingKeys:String,CodingKey { case buildNumber,tabs }
+    private struct LossyTab:Decodable {
+        let value:Tab?
+        init(from decoder:Decoder) { value = try? Tab(from:decoder) }
+    }
+
+    init(from decoder:Decoder) throws {
+        let c=try decoder.container(keyedBy:CodingKeys.self)
+        buildNumber=try c.decode(Int.self,forKey:.buildNumber)
+        let raw=(try? c.decode([LossyTab].self,forKey:.tabs)) ?? []
+        tabs=raw.compactMap(\.value)
+    }
 
     @MainActor static func save(_ model:Workspace,build:Int=build,store:UserDefaults = .standard) {
         guard build>0 else {return}
@@ -96,6 +140,26 @@ extension Workspace {
         }
         // The foreground view starts its PTY once it knows the window geometry.
         // Others resume at their last size, without taking the keyboard focus.
-        for c in consoles where c !== active {c.launch(background:true)}
+        launchBackgroundConsoles(consoles.filter { $0 !== active })
+    }
+
+    /// Launches background consoles with per-host batching to avoid OpenSSH MaxStartups bursts.
+    func launchBackgroundConsoles(_ list:[Console],batchSize:Int=4,waveIntervalMs:Int=200) {
+        let perHost=Dictionary(grouping:list,by:{$0.host.id})
+        let stride=max(1,batchSize)
+        for group in perHost.values {
+            for (index,c) in group.enumerated() {
+                let wave=index/stride
+                if wave==0 {
+                    c.launch(background:true)
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline:.now() + .milliseconds(wave*waveIntervalMs)) { [weak self,weak c] in
+                        guard let self,let c,!c.ended,!c.started,
+                              self.consoles.contains(where:{$0===c}),self.active !== c else {return}
+                        c.launch(background:true)
+                    }
+                }
+            }
+        }
     }
 }

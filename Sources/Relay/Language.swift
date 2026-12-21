@@ -42,10 +42,17 @@ enum RelayLanguage: String, CaseIterable, Sendable {
         guard !arguments.isEmpty else {return format}
         // Substitute only in the template. A filename can itself contain "{1}" or "%@".
         var remaining = format[...], result = ""
-        while let start = remaining.firstIndex(of:"{"), let end = remaining[start...].firstIndex(of:"}"),
-              let i = Int(remaining[remaining.index(after:start)..<end]), arguments.indices.contains(i) {
-            result += remaining[..<start] + arguments[i].description
-            remaining = remaining[remaining.index(after:end)...]
+        while let start = remaining.firstIndex(of:"{") {
+            guard let end = remaining[start...].firstIndex(of:"}") else { break }
+            let next = remaining.index(after:end)
+            if let i = Int(remaining[remaining.index(after:start)..<end]), arguments.indices.contains(i) {
+                result += remaining[..<start] + arguments[i].description
+                remaining = remaining[next...]
+            } else {
+                let advance = remaining.index(after:start)
+                result += remaining[..<advance]
+                remaining = remaining[advance...]
+            }
         }
         return result + remaining
     }

@@ -11,6 +11,7 @@ final class DirectoryUpload: @unchecked Sendable {
         enum CodingKeys:String,CodingKey {case path,size}
     }
     struct Batch {
+        static let maxBytes:Int64 = 10*1024*1024*1024
         var items=[Item]()
         var total:Int64=0
         mutating func append(_ url:URL,as path:String,check:()->Bool) throws {
@@ -25,7 +26,7 @@ final class DirectoryUpload: @unchecked Sendable {
                     try append(child,as:path+"/"+child.lastPathComponent,check:check)
                 }
             case S_IFREG:
-                guard s.st_size>=0,Int64.max-total>=s.st_size else {throw RemoteFailure(tr("File too large."))}
+                guard s.st_size>=0,Self.maxBytes-total>=s.st_size else {throw RemoteFailure(tr("File too large."))}
                 total+=s.st_size
                 items.append(Item(path:path,size:s.st_size,source:url))
             default:throw RemoteFailure(tr("This folder contains links or special files. Select regular files instead."))
@@ -124,8 +125,10 @@ final class DirectoryUpload: @unchecked Sendable {
         }
         try write(Data("null\n".utf8))
         try writer.close()
+        lock.withLock {last=ProcessInfo.processInfo.systemUptime}
         var response=Data()
         while let data=try output.fileHandleForReading.read(upToCount:65536),!data.isEmpty {
+            lock.withLock {last=ProcessInfo.processInfo.systemUptime}
             response.append(data)
             guard response.count<524288 else {throw failure}
         }
@@ -140,42 +143,94 @@ dest=os.fsdecode(base64.b64decode(sys.argv[1]))
 os.chdir(dest)
 os.umask(0o077)
 stream=sys.stdin.buffer
+MAX_BYTES=10*1024*1024*1024
+MAX_ITEMS=50000
 lib=ctypes.CDLL(None,use_errno=True)
-def exclusive(src,name):
-    if sys.platform=='darwin':
-        rc=lib.renamex_np(os.fsencode(src),os.fsencode(name),4)
-    else:
-        rc=lib.renameat2(-100,os.fsencode(src),-100,os.fsencode(name),1)
-    if rc==0:return True
-    if ctypes.get_errno()==errno.EEXIST:return False
-    raise OSError(ctypes.get_errno(),'rename')
+_renamex=getattr(lib,'renamex_np',None) if sys.platform=='darwin' else None
+if _renamex is not None:
+    _renamex.argtypes=[ctypes.c_char_p,ctypes.c_char_p,ctypes.c_uint]
+    _renamex.restype=ctypes.c_int
+_renameat2=getattr(lib,'renameat2',None) if sys.platform.startswith('linux') else None
+if _renameat2 is not None:
+    _renameat2.argtypes=[ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint]
+    _renameat2.restype=ctypes.c_int
+def _fallback_exclusive(src,name,is_dir):
+    if not is_dir:
+        try:
+            os.link(src,name)
+        except FileExistsError:
+            return False
+        except OSError as e:
+            if e.errno not in (errno.EPERM,errno.EXDEV,errno.EOPNOTSUPP,errno.ENOSYS,errno.EINVAL):
+                raise
+        else:
+            os.unlink(src)
+            return True
+    try:
+        os.lstat(name)
+        return False
+    except FileNotFoundError:
+        pass
+    os.rename(src,name)
+    return True
+def exclusive(src,name,is_dir):
+    if _renamex is not None:
+        rc=_renamex(os.fsencode(src),os.fsencode(name),4)
+        if rc==0:return True
+        err=ctypes.get_errno()
+        if err==errno.EEXIST:return False
+        if err not in (errno.ENOSYS,errno.EINVAL,errno.EOPNOTSUPP):
+            raise OSError(err,'rename')
+    elif _renameat2 is not None:
+        rc=_renameat2(-100,os.fsencode(src),-100,os.fsencode(name),1)
+        if rc==0:return True
+        err=ctypes.get_errno()
+        if err==errno.EEXIST:return False
+        if err not in (errno.ENOSYS,errno.EINVAL,errno.EOPNOTSUPP):
+            raise OSError(err,'rename')
+    return _fallback_exclusive(src,name,is_dir)
 with tempfile.TemporaryDirectory(prefix='.relay-',dir='.') as stage:
     top=[]
+    count=0
+    received=0
     while True:
         row=json.loads(stream.readline(65536))
         if row is None: break
+        count+=1
+        if count>MAX_ITEMS: raise ValueError()
         path,size=row['path'],row['size']
         if any(c in ('','.','..') for c in path.split('/')): raise ValueError()
-        if '/' not in path:top.append(path)
+        if size<-1: raise ValueError()
+        if '/' not in path:top.append((path,size==-1))
         target=os.path.join(stage,path)
         if size==-1:
             os.mkdir(target)
             continue
+        if size>MAX_BYTES-received: raise ValueError()
         with open(target,'xb') as f:
             while size:
                 block=stream.read(min(262144,size))
                 if not block:raise EOFError()
                 f.write(block)
                 size-=len(block)
+                received+=len(block)
     result=[]
-    for name in top:
-        base,ext=os.path.splitext(name)
-        for index in range(1,10001):
-            candidate=name if index==1 else base+' ('+str(index)+')'+ext
-            if exclusive(os.path.join(stage,name),candidate):
-                result.append(candidate)
-                break
-        else:raise FileExistsError()
+    published=[]
+    try:
+        for name,is_dir in top:
+            base,ext=(name,'') if is_dir else os.path.splitext(name)
+            for index in range(1,10001):
+                candidate=name if index==1 else base+' ('+str(index)+')'+ext
+                if exclusive(os.path.join(stage,name),candidate,is_dir):
+                    result.append(candidate)
+                    published.append((os.path.join(stage,name),candidate))
+                    break
+            else:raise FileExistsError()
+    except Exception:
+        for orig,cand in reversed(published):
+            try: os.rename(cand,orig)
+            except OSError: pass
+        raise
     print(json.dumps(result))
 """#
 }

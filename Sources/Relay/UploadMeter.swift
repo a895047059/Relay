@@ -59,17 +59,27 @@ enum PromptBorder {
 struct UploadOverlay:View {
     @ObservedObject var meter:UploadMeter
     let terminal:RelayTerminal
+    var topInset:CGFloat = 12
     @Environment(\.chrome) private var chrome
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static func anchorY(height:CGFloat,rows:Int,line:Int?,startRow:Int,optimalHeight:CGFloat,topInset:CGFloat = 12)->CGFloat {
+        let minY:CGFloat=8
+        let maxY=max(minY,height-9)
+        guard rows>0,let line else {return minY}
+        let cell=optimalHeight/CGFloat(rows)
+        let raw=topInset+(CGFloat(startRow+line)+0.5)*cell
+        return min(maxY,max(minY,raw))
+    }
 
     @MainActor private func anchor(height:CGFloat)->CGFloat {
         let count=terminal.terminalDimensions.rows
         guard count>0 else {return 8}
         let start=max(0,count-18)
         let lines=terminal.visibleRowsText(start..<count)
-        guard let line=PromptBorder.line(in:lines) else {return 8}
-        let cell=terminal.getOptimalFrameSize().height/CGFloat(count)
-        return min(height-9,12+(CGFloat(start+line)+0.5)*cell)
+        let inset=terminal.superview.map { max(0,$0.bounds.height-terminal.frame.maxY) } ?? topInset
+        return Self.anchorY(height:height,rows:count,line:PromptBorder.line(in:lines),
+                            startRow:start,optimalHeight:terminal.getOptimalFrameSize().height,topInset:inset)
     }
 
     var body:some View {

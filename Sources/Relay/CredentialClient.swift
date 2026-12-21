@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import Darwin
 
 extension CredentialRequest {
     func send()->Data? {
@@ -17,6 +18,7 @@ extension CredentialRequest {
         job.environment=[:]
         job.standardInput=input;job.standardOutput=output;job.standardError=FileHandle.nullDevice
         do {
+            _=fcntl(input.fileHandleForWriting.fileDescriptor,F_SETNOSIGPIPE,1)
             try job.run()
             try input.fileHandleForWriting.write(contentsOf:payload)
             try input.fileHandleForWriting.close()

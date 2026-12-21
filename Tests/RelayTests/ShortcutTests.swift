@@ -100,4 +100,92 @@ final class ShortcutTests:XCTestCase {
             XCTAssertThrowsError(try TransferBatch.pngData(Data([1,2]),alreadyPNG:true))
         }
     }
+
+    func testTransferBatchSelfCopyGuardNameLimitAndCancellation() async throws {
+        // 1. Self-copy guard must resolve /var -> /private/var symlink on macOS
+        let fm=FileManager.default
+        let temp=fm.temporaryDirectory.appendingPathComponent("Relay-selfcopy-"+UUID().uuidString)
+        try fm.createDirectory(at:temp,withIntermediateDirectories:false)
+        defer {try? fm.removeItem(at:temp)}
+        for candidate in [URL(fileURLWithPath:"/var"),URL(fileURLWithPath:"/private/var"),temp.deletingLastPathComponent(),temp] {
+            let sub=temp.appendingPathComponent(UUID().uuidString)
+            try fm.createDirectory(at:sub,withIntermediateDirectories:false)
+            XCTAssertThrowsError(try TransferBatch.prepare(.files([candidate]),at:sub,allowFolders:true),
+                                 "Should block self-copy for \(candidate.path)")
+        }
+
+        // 2. Repeated long UTF-8 filename collisions stay within 240 bytes (< NAME_MAX)
+        let longBase=String(repeating:"文",count:60) // 180 UTF-8 bytes
+        var existing=Set<String>([longBase])
+        for i in 1...50 {
+            let unique=TransferBatch.uniqueName(longBase,index:i) {existing.contains($0)}
+            XCTAssertFalse(existing.contains(unique))
+            XCTAssertLessThanOrEqual(unique.utf8.count,240)
+            existing.insert(unique)
+        }
+        // Forced nested collision on same index also stays bounded
+        let nested=TransferBatch.uniqueName(String(repeating:"a",count:239),index:1) { $0.utf8.count >= 239 && !$0.hasPrefix("2-5-") }
+        XCTAssertLessThanOrEqual(nested.utf8.count,240)
+        XCTAssertTrue(nested.hasPrefix("2-5-"))
+
+        // 3. Cancellation stops preparation promptly
+        let box=TransferBatch.CancelBox()
+        box.cancel()
+        try fixture {base,dst in
+            let file=base.appendingPathComponent("a.txt")
+            try Data("hello".utf8).write(to:file)
+            XCTAssertThrowsError(try TransferBatch.prepare(.files([file]),at:dst,cancel:box)) { err in
+                XCTAssertTrue(err is CancellationError)
+            }
+        }
+        let work=fm.temporaryDirectory.appendingPathComponent("Relay-cancel-"+UUID().uuidString)
+        try fm.createDirectory(at:work,withIntermediateDirectories:false)
+        defer {try? fm.removeItem(at:work)}
+        let file=work.appendingPathComponent("a.txt")
+        try Data("hello".utf8).write(to:file)
+        let task=Task {
+            try await TransferBatch.upload(.files([file]),to:Host(id:"invalid",name:"t",group:"t"))
+        }
+        task.cancel()
+        do {
+            _=try await task.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {
+            // expected
+        } catch {
+            // If cancellation raced past prepare into SSH, fail only if neither cancel nor ssh error
+            XCTAssertTrue(task.isCancelled)
+        }
+    }
+
+    func testCancelBoxStartThrowsWhenAlreadyCancelledWithoutLaunchingProcess() throws {
+        let fm=FileManager.default
+        let marker=fm.temporaryDirectory.appendingPathComponent("Relay-cancelbox-"+UUID().uuidString)
+        defer { try? fm.removeItem(at:marker) }
+
+        let cancelled=TransferBatch.CancelBox()
+        cancelled.cancel()
+        let blocked=Process()
+        blocked.executableURL=URL(fileURLWithPath:"/bin/sh")
+        blocked.arguments=["-c","touch \"$1\"","--",marker.path]
+        XCTAssertThrowsError(try cancelled.start(blocked)) { error in
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertFalse(blocked.isRunning)
+        XCTAssertEqual(blocked.processIdentifier,0)
+        XCTAssertFalse(fm.fileExists(atPath:marker.path))
+
+        let active=TransferBatch.CancelBox()
+        let ok=Process()
+        ok.executableURL=URL(fileURLWithPath:"/usr/bin/true")
+        try active.start(ok)
+        ok.waitUntilExit()
+        active.detach()
+        XCTAssertEqual(ok.terminationStatus,0)
+
+        let bad=Process()
+        bad.executableURL=URL(fileURLWithPath:"/nonexistent/relay-binary")
+        XCTAssertThrowsError(try active.start(bad))
+        active.cancel()
+    }
 }

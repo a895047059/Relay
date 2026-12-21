@@ -78,4 +78,25 @@ final class RemoteActionsTests:XCTestCase {
         XCTAssertTrue(try z.terminationCommand().contains("zmx kill '2' --force"))
         XCTAssertTrue(try SessionTarget(host:host,entry:entries[1]).terminationCommand().contains("kill-session -t '$8'"))
     }
+
+    func testConnectCommandAndCreateFormRejectDotForTmux() {
+        let tmuxDot=SessionTarget(host:host,entry:RemoteSession(kind:.tmux,name:"work.3"))
+        XCTAssertEqual(tmuxDot.connectCommand(),"exit 1")
+        let tmuxClean=SessionTarget(host:host,entry:RemoteSession(kind:.tmux,name:"work-3"))
+        XCTAssertTrue(tmuxClean.connectCommand().contains("tmux has-session -t ='work-3'"))
+        let zmxDot=SessionTarget(host:host,entry:RemoteSession(kind:.zmx,name:"work.3"))
+        XCTAssertTrue(zmxDot.connectCommand().contains("zmx attach 'work.3'"))
+
+        XCTAssertTrue(CreateForm.isValidName("work.3",kind:.zmx))
+        XCTAssertNil(CreateForm.nameError(for:"work.3",kind:.zmx))
+        XCTAssertFalse(CreateForm.isValidName("work.3",kind:.tmux))
+        let tmuxError=CreateForm.nameError(for:"work.3",kind:.tmux)
+        XCTAssertNotNil(tmuxError)
+        XCTAssertTrue(tmuxError?.localizedCaseInsensitiveContains("tmux") == true)
+        XCTAssertTrue(tmuxError?.contains(".") == true)
+        let genericError=CreateForm.nameError(for:"a;b",kind:.tmux)
+        XCTAssertNotNil(genericError)
+        XCTAssertNotEqual(tmuxError,genericError)
+        XCTAssertNil(CreateForm.nameError(for:"   ",kind:.tmux))
+    }
 }

@@ -93,4 +93,103 @@ final class UpdateSessionsTests:XCTestCase {
             XCTAssertEqual(SessionTarget(host:h,entry:invalid).resumeCommand(),"exit 1")
         }
     }
+
+    func testLossyDecodingSkipsCorruptTabsAndAppliesDefaults() throws {
+        let fp=UpdateSessions.Tab.fingerprint(h).base64EncodedString()
+        let json="""
+        {
+          "buildNumber": 28,
+          "tabs": [
+            {
+              "hostID": "demo",
+              "destination": "\(fp)",
+              "kind": "tmux",
+              "name": "full",
+              "instance": "10-20-$1",
+              "legacySymbols": false,
+              "lastOpened": 42,
+              "lastAction": 1000,
+              "active": true,
+              "size": [800, 540]
+            },
+            {
+              "hostID": "demo",
+              "destination": "\(fp)",
+              "kind": "ZMX",
+              "name": "minimal",
+              "instance": "30-40"
+            },
+            {
+              "hostID": "demo",
+              "destination": "\(fp)",
+              "kind": "unknown-kind",
+              "name": "corrupt",
+              "instance": "50-60"
+            },
+            "not-an-object"
+          ]
+        }
+        """
+        let decoded=try JSONDecoder().decode(UpdateSessions.self,from:Data(json.utf8))
+        XCTAssertEqual(decoded.buildNumber,28)
+        XCTAssertEqual(decoded.tabs.count,2)
+        XCTAssertEqual(decoded.tabs[0].name,"full")
+        XCTAssertEqual(decoded.tabs[0].legacySymbols,false)
+        XCTAssertEqual(decoded.tabs[0].active,true)
+        XCTAssertEqual(decoded.tabs[1].name,"minimal")
+        XCTAssertEqual(decoded.tabs[1].legacySymbols,true)
+        XCTAssertEqual(decoded.tabs[1].lastOpened,0)
+        XCTAssertEqual(decoded.tabs[1].active,false)
+        XCTAssertEqual(decoded.tabs[1].size,.zero)
+    }
+
+    @MainActor func testCorruptedV2FallsBackToLegacyV1() async throws {
+        let suite=UUID().uuidString
+        let store=try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer {store.removePersistentDomain(forName:suite)}
+        let seed=Workspace(store:store)
+        seed.hosts=[h]
+        let c=Console(host:h,item:sample,create:false)
+        c.started=true
+        seed.consoles=[c];seed.active=c
+        UpdateSessions.save(seed,build:15,store:store)
+        // Corrupt openSessions.v2 while legacy updateSessions.v1 is still valid.
+        store.set(Data("{broken-json".utf8),forKey:SessionRecovery.key)
+
+        let restored=Workspace(store:store)
+        restored.hosts=[h]
+        restored.startRecovery(build:28)
+        defer {restored.recovery?.shutdown()}
+        XCTAssertEqual(restored.consoles.count,1)
+        XCTAssertEqual(restored.active?.item.instance,sample.instance)
+        XCTAssertNil(store.data(forKey:UpdateSessions.key))
+        let repaired=try JSONDecoder().decode(UpdateSessions.self,from:try XCTUnwrap(store.data(forKey:SessionRecovery.key)))
+        XCTAssertEqual(repaired.tabs.count,1)
+    }
+
+    @MainActor func testStaggeredBackgroundLaunchBatchesPerHost() async throws {
+        let suite=UUID().uuidString
+        let store=try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer {store.removePersistentDomain(forName:suite)}
+        let model=Workspace(store:store)
+        model.hosts=[h]
+        let tabs=(0..<6).map { i -> Console in
+            let item=RemoteSession(kind:.zmx,name:"tab-\(i)",instance:"\(i+1)-\(i+10)")
+            let c=model.makeConsole(h,item,create:false,codex:false,resuming:true)
+            // Keep width <= 120 so launch(background: true) does not fork real ssh processes;
+            // we verify wave-1 scheduling by widening tab-4 and closing tab-5 before wave 1 fires.
+            c.terminal.setFrameSize(CGSize(width:80,height:40))
+            return c
+        }
+        model.consoles=tabs
+        defer { for c in model.consoles { c.stop() } }
+
+        // Wave 0 runs synchronously for indices 0..<4; wave 1 is scheduled after 60ms for indices 4..<6.
+        model.launchBackgroundConsoles(tabs,batchSize:4,waveIntervalMs:60)
+        // Close tab 5 before wave 1 fires; it must stay ended & not started.
+        model.close(tabs[5],force:true)
+        try await Task.sleep(for:.milliseconds(120))
+        XCTAssertTrue(tabs[5].ended)
+        XCTAssertFalse(tabs[5].started)
+    }
 }

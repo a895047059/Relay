@@ -7,13 +7,14 @@ enum TerminalFilePath {
     static func parse(_ raw:String, explicit:Bool=false)->String? {
         var path=raw
         if path.lowercased().hasPrefix("file://") {
-            guard !path.contains("%00"),let url=URL(string:path),url.isFileURL else {return nil}
+            guard !path.contains("%00"),let url=URL(string:path),url.isFileURL,
+                  url.host==nil || url.host?.isEmpty==true || url.host?.lowercased()=="localhost" else {return nil}
             path=url.path
         } else {
             if path.contains("://") || path.hasPrefix("//") {return nil}
             if !explicit {
                 while let end=path.last, "，。；、.,;！？」）】".contains(end) {path.removeLast()}
-                path=path.replacingOccurrences(of:#":[0-9]+(?:[:-][0-9]+)?$"#,with:"",options:.regularExpression)
+                path=path.replacingOccurrences(of:#":[0-9]+(?:[:-][0-9]+)?:?$"#,with:"",options:.regularExpression)
             }
         }
         guard !path.isEmpty,path != "/",path.utf8.count<=8192,

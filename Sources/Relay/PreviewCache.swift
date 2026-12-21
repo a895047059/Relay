@@ -45,7 +45,7 @@ enum PreviewCache {
         }
         var remaining=budget
         for (url,size,time) in entries.sorted(by:{$0.2>$1.2}) {
-            if now.timeIntervalSince1970-time<lifetime && size<=remaining {remaining-=size;continue}
+            if budget>0 && now.timeIntervalSince1970-time<lifetime && size<=remaining {remaining-=size;continue}
             let fd=Darwin.open(url.path,O_RDONLY|O_NONBLOCK|O_EXLOCK|O_NOFOLLOW|O_CLOEXEC)
             guard fd>=0 else {continue}
             defer {close(fd)}

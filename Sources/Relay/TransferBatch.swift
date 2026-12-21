@@ -42,14 +42,42 @@ enum TransferBatch {
         return output as Data
     }
 
+    final class CancelBox:@unchecked Sendable {
+        private let lock=NSLock()
+        private var cancelled=false
+        private var process:Process?
+        var isCancelled:Bool {lock.withLock{cancelled}}
+        func start(_ p:Process) throws {
+            try lock.withLock {
+                if cancelled {throw CancellationError()}
+                process=p
+                do {
+                    try p.run()
+                } catch {
+                    process=nil
+                    throw error
+                }
+            }
+        }
+        func detach() {lock.withLock{process=nil}}
+        func cancel() {
+            lock.withLock {
+                cancelled=true
+                if let p=process,p.isRunning {p.terminate()}
+            }
+        }
+    }
+
     // Copy only regular files and directories. Do not follow aliases, symbolic
     // links, devices or FIFOs, even in a directory explicitly selected for transfer.
     private struct Staging {
         let allowFolders:Bool
+        let cancel:CancelBox?
         var size:Int64=0
         var items=0
         let fm=FileManager.default
         mutating func copy(_ url:URL,to dest:URL) throws {
+            if cancel?.isCancelled == true {throw CancellationError()}
             try Task.checkCancellation()
             items+=1
             guard items<=10000 else {throw RemoteFailure(tr("Too many files. Compress them first."))}
@@ -94,8 +122,31 @@ enum TransferBatch {
         }
     }
 
+    static func uniqueName(_ base:String,index:Int,exists:(String)->Bool) -> String {
+        var candidate=base
+        var attempt=0
+        while exists(candidate) {
+            attempt+=1
+            let tag=attempt==1 ? "\(index+1)-" : "\(index+1)-\(attempt)-"
+            let budget=max(1,240-tag.utf8.count)
+            var trimmed=""
+            for u in base.unicodeScalars {
+                let s=String(u)
+                if trimmed.utf8.count+s.utf8.count>budget {break}
+                trimmed+=s
+            }
+            candidate=tag+(trimmed.isEmpty ? "file":trimmed)
+        }
+        return candidate
+    }
+
     static func prepare(_ payload:PastePayload,at temp:URL,allowFolders:Bool=false) throws -> Prepared {
+        try prepare(payload,at:temp,allowFolders:allowFolders,cancel:nil)
+    }
+
+    static func prepare(_ payload:PastePayload,at temp:URL,allowFolders:Bool=false,cancel:CancelBox?) throws -> Prepared {
         guard (1...50).contains(payload.count) else {throw RemoteFailure(tr("Paste 1 to 50 files or folders at a time."))}
+        if cancel?.isCancelled == true {throw CancellationError()}
         let fm=FileManager.default
         let files=temp.appendingPathComponent("files")
         try fm.createDirectory(at:files,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
@@ -107,17 +158,19 @@ enum TransferBatch {
             names=["screenshot.png"]
             try image.write(to:files.appendingPathComponent(names[0]))
         case .files(let urls):
-            var staging=Staging(allowFolders:allowFolders)
-            let home=fm.homeDirectoryForCurrentUser.path
+            var staging=Staging(allowFolders:allowFolders,cancel:cancel)
+            let home=fm.homeDirectoryForCurrentUser.resolvingSymlinksInPath().standardizedFileURL.path
+            let resolvedTemp=temp.resolvingSymlinksInPath().standardizedFileURL.path
             let blocked:Set<String>=["/","/System","/Library","/Users","/Applications",home,home+"/.ssh",home+"/.gnupg"]
             for (index,url) in urls.enumerated() {
-                guard url.isFileURL,!blocked.contains(url.resolvingSymlinksInPath().standardizedFileURL.path),
-                      !temp.path.hasPrefix(url.resolvingSymlinksInPath().standardizedFileURL.path+"/") else {
+                let resolved=url.resolvingSymlinksInPath().standardizedFileURL.path
+                guard url.isFileURL,!blocked.contains(resolved),
+                      resolved != resolvedTemp,
+                      !resolvedTemp.hasPrefix(resolved+"/") else {
                     throw RemoteFailure(tr("Select specific files or subfolders."))
                 }
                 let base=name(url.lastPathComponent)
-                var filename=base
-                while fm.fileExists(atPath:files.appendingPathComponent(filename).path) {filename="\(index+1)-"+filename}
+                let filename=uniqueName(base,index:index) {fm.fileExists(atPath:files.appendingPathComponent($0).path)}
                 try staging.copy(url,to:files.appendingPathComponent(filename))
                 names.append(filename)
             }
@@ -131,7 +184,14 @@ enum TransferBatch {
             p.environment=["COPYFILE_DISABLE":"1","LANG":"en_US.UTF-8"]
             p.arguments=["-cf",input.path,"-C",files.path,"--"]+names
             p.standardError=FileHandle.nullDevice
-            try p.run();p.waitUntilExit()
+            if let cancel {
+                try cancel.start(p)
+            } else {
+                try p.run()
+            }
+            defer {cancel?.detach()}
+            p.waitUntilExit()
+            if cancel?.isCancelled == true {throw CancellationError()}
             guard p.terminationStatus==0 else {throw RemoteFailure(tr("Cannot archive files. Check read permissions."))}
         }
         let length=try input.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? -1
@@ -157,14 +217,20 @@ enum TransferBatch {
 
     static func upload(_ payload:PastePayload,to host:Host,allowFolders:Bool=false,
                        progress:UploadReceipt.Observer?=nil) async throws -> [String] {
-        try await Task.detached(priority:.userInitiated) {
-            let fm=FileManager.default
-            let temp=fm.temporaryDirectory.appendingPathComponent("Relay-"+UUID().uuidString)
-            try fm.createDirectory(at:temp,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
-            defer {try? fm.removeItem(at:temp)}
-            let batch=try prepare(payload,at:temp,allowFolders:allowFolders)
-            let result=try await SSH.perform(host,command:batch.command,input:batch.file,progress:progress)
-            return try batch.paths(result)
-        }.value
+        let fm=FileManager.default
+        let temp=fm.temporaryDirectory.appendingPathComponent("Relay-"+UUID().uuidString)
+        try fm.createDirectory(at:temp,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+        defer {try? fm.removeItem(at:temp)}
+        let cancel=CancelBox()
+        let batch=try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { reply in
+                DispatchQueue.global(qos:.userInitiated).async {
+                    reply.resume(with:Result {try prepare(payload,at:temp,allowFolders:allowFolders,cancel:cancel)})
+                }
+            }
+        } onCancel: {cancel.cancel()}
+        try Task.checkCancellation()
+        let result=try await SSH.perform(host,command:batch.command,input:batch.file,progress:progress)
+        return try batch.paths(result)
     }
 }

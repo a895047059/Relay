@@ -118,9 +118,10 @@ struct TerminalTheme:Equatable {
         return result
     }
     static func read(_ file:URL) -> TerminalTheme? {
-        guard let meta=try? file.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey]),
+        let resolved=file.resolvingSymlinksInPath()
+        guard let meta=try? resolved.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey]),
               meta.isRegularFile==true,(meta.fileSize ?? 0)<256*1024,
-              let str=try? String(contentsOf:file,encoding:.utf8) else {return nil}
+              let str=try? String(contentsOf:resolved,encoding:.utf8) else {return nil}
         return parse(str,name:file.lastPathComponent)
     }
     static func saved() -> TerminalTheme {

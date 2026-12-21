@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import SwiftUI
 
 /// Native macOS WindowServer frosted-glass backdrop material.
@@ -254,27 +255,32 @@ enum TerminalFont {
     ]
 
     /// Pure monospace family scan safe to run off the main thread when warming cache.
+    /// Uses thread-safe CoreText APIs instead of main-thread-only NSFontManager/NSFont.
     nonisolated static func scanMonospaceFamilies() -> [String] {
-        let fm = NSFontManager.shared
+        let families = (CTFontManagerCopyAvailableFontFamilyNames() as? [String]) ?? []
         var result = Set<String>()
-        if let fixedNames = fm.availableFontNames(with: .fixedPitchFontMask) {
-            for postScript in fixedNames {
-                if let family = NSFont(name: postScript, size: 13)?.familyName {
-                    result.insert(family)
-                }
-            }
-        }
-        for fam in fm.availableFontFamilies {
+        var probeChars: [UniChar] = [0x0069, 0x0057] // 'i', 'W'
+        for fam in families {
             let low = fam.lowercased()
             if low.hasPrefix(".") || low.contains("emoji") || low.contains("propo") { continue }
             if exactCodingMonoPhrases.contains(where: { low.contains($0) }) {
                 result.insert(fam)
+                continue
+            }
+            let attrs = [kCTFontFamilyNameAttribute: fam] as CFDictionary
+            let desc = CTFontDescriptorCreateWithAttributes(attrs)
+            let ctFont = CTFontCreateWithFontDescriptor(desc, 13, nil)
+            guard CTFontGetSymbolicTraits(ctFont).contains(.traitMonoSpace) else { continue }
+            var glyphs: [CGGlyph] = [0, 0]
+            guard CTFontGetGlyphsForCharacters(ctFont, &probeChars, &glyphs, 2),
+                  glyphs[0] != 0, glyphs[1] != 0 else { continue }
+            var advances: [CGSize] = [.zero, .zero]
+            CTFontGetAdvancesForGlyphs(ctFont, .horizontal, &glyphs, &advances, 2)
+            if abs(advances[0].width - advances[1].width) < 0.01 {
+                result.insert(fam)
             }
         }
-        return result.filter { fam in
-            let low = fam.lowercased()
-            return !low.hasPrefix(".") && !low.contains("emoji") && !low.contains("propo")
-        }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        return result.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
     @MainActor static func cachedMonospaceFamilies() -> [String]? {

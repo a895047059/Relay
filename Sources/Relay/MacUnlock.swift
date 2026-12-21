@@ -25,7 +25,7 @@ struct MacUnlock {
         // No fallback to typing in a shell. A missing helper leaves the terminal usable.
         return """
         if [ "$(/usr/bin/uname -s)" = Darwin ] && [ "$(/usr/bin/id -un)" = \(SSH.quote(user)) ] && /usr/bin/xcode-select -p >/dev/null 2>&1; then
-          /usr/bin/python3 -I -S -c \(SSH.quote(Self.helper)) \(SSH.quote(prefix)) 2>/dev/null || printf '\\033]0;\(prefix)failed\\007'
+          RELAY_UNLOCK_PREFIX=\(SSH.quote(prefix)) /usr/bin/python3 -I -S -c \(SSH.quote(Self.helper)) 2>/dev/null || printf '\\033]0;\(prefix)failed\\007'
         else
           printf '\\033]0;\(prefix)unavailable\\007'
         fi
@@ -51,8 +51,10 @@ struct MacUnlock {
     def data(ref):
         if not ref: raise ValueError()
         return c.string_at(call(f,'CFDataGetBytePtr',P,P,ref),call(f,'CFDataGetLength',c.c_long,P,ref))
+    prefix=os.environ.pop('RELAY_UNLOCK_PREFIX','')
+    if not prefix: raise ValueError()
     def status(msg):
-        os.write(1,('\033]0;'+sys.argv[1]+msg+'\007').encode())
+        os.write(1,('\033]0;'+prefix+msg+'\007').encode())
     chain=P()
     if s.SecKeychainOpen(os.path.expanduser('~/Library/Keychains/login.keychain-db').encode(),c.byref(chain)):
         raise ValueError()

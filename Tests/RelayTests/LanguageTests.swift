@@ -40,6 +40,11 @@ final class LanguageTests:XCTestCase {
         }
         XCTAssertEqual(RelayLanguage.simplified.text("Open {0}, {1}, {2}",["{1} %@","main","zsh"]),"打开 {1} %@，main，zsh")
         XCTAssertEqual(RelayLanguage.english.text("Page {0}",[5]),"Page 5")
+        XCTAssertEqual(RelayLanguage.english.text("Object {key} has {0} items",[3]),"Object {key} has 3 items")
+        XCTAssertEqual(RelayLanguage.english.text("Nested {{0}} test",[7]),"Nested {7} test")
+        XCTAssertEqual(RelayLanguage.english.text("Unclosed {0",[1]),"Unclosed {0")
+        XCTAssertEqual(RelayLanguage.german.text("Import…"),"Importieren…")
+        XCTAssertEqual(RelayLanguage.portuguese.text("Download"),"Baixar")
     }
 
     func testLocalizedElapsedAndStableStorage() {

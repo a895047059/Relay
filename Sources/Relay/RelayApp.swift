@@ -7,10 +7,23 @@ import AppKit
         RelayApp.main()
     }
 }
+@MainActor enum WindowShortcutGuard {
+    static func isFileWindow(_ window:NSWindow?)->Bool {
+        window?.delegate is FileWindow
+    }
+    static func allowsMainWindowCommand(sheet:Sheet?,keyWindow:NSWindow?)->Bool {
+        sheet == nil && !isFileWindow(keyWindow)
+    }
+}
+
 struct RelayApp: App {
     @StateObject var model = Workspace()
     @ObservedObject private var updates=RelayUpdates.shared
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+    private func runMainCommand(_ action:()->Void) {
+        guard WindowShortcutGuard.allowsMainWindowCommand(sheet:model.sheet,keyWindow:NSApp?.keyWindow) else {return}
+        action()
+    }
     var body:some Scene {
         Window("Relay",id:"relay") {
             Root().environmentObject(model)
@@ -27,50 +40,50 @@ struct RelayApp: App {
                 Button(tr("Check for Updates…")){updates.check()}.disabled(!updates.ready || model.sheet != nil)
             }
             CommandGroup(replacing:.appSettings) {
-                Button(tr("Settings…")){model.sheet = .prefs}.keyboardShortcut(",")
+                Button(tr("Settings…")){runMainCommand{model.sheet = .prefs}}.keyboardShortcut(",").disabled(model.sheet != nil)
             }
             CommandGroup(replacing:.newItem) {
-                Button(tr("New Local Terminal")){model.openLocal()}.keyboardShortcut("t",modifiers:[.command,.shift]).disabled(model.sheet != nil)
-                Button(tr("Add Server…")){model.sheet = .add}.keyboardShortcut("n")
-                Button(tr("New Session…")){model.sheet = .create}.keyboardShortcut("t").disabled(model.active?.isLocal==true || model.inventory == nil || model.busy)
-                Button(tr("Connect Directly")){model.direct()}.keyboardShortcut("d",modifiers:[.command,.shift]).disabled(model.selected == nil || model.active?.isLocal==true)
+                Button(tr("New Local Terminal")){runMainCommand{model.openLocal()}}.keyboardShortcut("t",modifiers:[.command,.shift]).disabled(model.sheet != nil)
+                Button(tr("Add Server…")){runMainCommand{model.sheet = .add}}.keyboardShortcut("n").disabled(model.sheet != nil)
+                Button(tr("New Session…")){runMainCommand{model.sheet = .create}}.keyboardShortcut("t").disabled(model.sheet != nil || model.active?.isLocal==true || model.inventory == nil || model.busy)
+                Button(tr("Connect Directly")){runMainCommand{model.direct()}}.keyboardShortcut("d",modifiers:[.command,.shift]).disabled(model.sheet != nil || model.selected == nil || model.active?.isLocal==true)
             }
             CommandMenu(tr("Terminal")) {
-                Button(tr("Find…")){model.active?.find(.showFindInterface)}.keyboardShortcut("f")
+                Button(tr("Find…")){runMainCommand{model.active?.find(.showFindInterface)}}.keyboardShortcut("f")
                     .disabled(model.active==nil || model.sheet != nil)
-                Button(tr("Use Selection for Find")){model.active?.find(.setSearchString)}.keyboardShortcut("e")
+                Button(tr("Use Selection for Find")){runMainCommand{model.active?.find(.setSearchString)}}.keyboardShortcut("e")
                     .disabled(model.active==nil || model.sheet != nil)
-                Button(tr("Find Next")){model.active?.find(.nextMatch)}.keyboardShortcut("g")
+                Button(tr("Find Next")){runMainCommand{model.active?.find(.nextMatch)}}.keyboardShortcut("g")
                     .disabled(model.active==nil || model.sheet != nil)
-                Button(tr("Find Previous")){model.active?.find(.previousMatch)}.keyboardShortcut("g",modifiers:[.command,.shift])
+                Button(tr("Find Previous")){runMainCommand{model.active?.find(.previousMatch)}}.keyboardShortcut("g",modifiers:[.command,.shift])
                     .disabled(model.active==nil || model.sheet != nil)
-                Button(tr("Close Find")){model.active?.find(.hideFindInterface)}.keyboardShortcut("f",modifiers:[.command,.shift])
+                Button(tr("Close Find")){runMainCommand{model.active?.find(.hideFindInterface)}}.keyboardShortcut("f",modifiers:[.command,.shift])
                     .disabled(model.active==nil || model.sheet != nil)
             }
             CommandMenu(tr("Workspace")) {
-                Button(tr("Keyboard Shortcuts…")){model.sheet = .shortcuts}.keyboardShortcut("/").disabled(model.sheet != nil)
-                Button(tr("Refresh Sessions")){model.refresh()}.keyboardShortcut("r").disabled(model.active != nil || model.selected == nil || model.busy)
-                Button(tr("Select Server")){model.showServers()}.keyboardShortcut("k")
-                Button(tr("Toggle Sidebar")){model.sidebar.toggle()}.keyboardShortcut("s",modifiers:[.command,.control])
-                Button(tr("Back to Sessions")){model.back()}.keyboardShortcut("[")
-                Button(model.active?.isLocal==true ? tr("Close Local Terminal"):tr("Disconnect Current Session")){if let c=model.active {model.close(c)}}.keyboardShortcut("w",modifiers:[.command,.shift]).disabled(model.active==nil)
+                Button(tr("Keyboard Shortcuts…")){runMainCommand{model.sheet = .shortcuts}}.keyboardShortcut("/").disabled(model.sheet != nil)
+                Button(tr("Refresh Sessions")){runMainCommand{model.refresh()}}.keyboardShortcut("r").disabled(model.sheet != nil || model.active != nil || model.selected == nil || model.busy)
+                Button(tr("Select Server")){runMainCommand{model.showServers()}}.keyboardShortcut("k").disabled(model.sheet != nil)
+                Button(tr("Toggle Sidebar")){runMainCommand{model.sidebar.toggle()}}.keyboardShortcut("s",modifiers:[.command,.control]).disabled(model.sheet != nil)
+                Button(tr("Back to Sessions")){runMainCommand{model.back()}}.keyboardShortcut("[").disabled(model.sheet != nil)
+                Button(model.active?.isLocal==true ? tr("Close Local Terminal"):tr("Disconnect Current Session")){runMainCommand{if let c=model.active {model.close(c)}}}.keyboardShortcut("w",modifiers:[.command,.shift]).disabled(model.sheet != nil || model.active==nil)
                 Divider()
-                Button(tr("Previous Terminal")){model.navigate(-1)}.keyboardShortcut("[",modifiers:[.command,.shift])
-                Button(tr("Next Terminal")){model.navigate(1)}.keyboardShortcut("]",modifiers:[.command,.shift])
+                Button(tr("Previous Terminal")){runMainCommand{model.navigate(-1)}}.keyboardShortcut("[",modifiers:[.command,.shift]).disabled(model.sheet != nil)
+                Button(tr("Next Terminal")){runMainCommand{model.navigate(1)}}.keyboardShortcut("]",modifiers:[.command,.shift]).disabled(model.sheet != nil)
                 Divider()
-                Button(tr("Next Terminal Tab")){model.navigate(1)}.keyboardShortcut(.tab,modifiers:.control)
-                Button(tr("Previous Terminal Tab")){model.navigate(-1)}.keyboardShortcut(.tab,modifiers:[.control,.shift])
+                Button(tr("Next Terminal Tab")){runMainCommand{model.navigate(1)}}.keyboardShortcut(.tab,modifiers:.control).disabled(model.sheet != nil)
+                Button(tr("Previous Terminal Tab")){runMainCommand{model.navigate(-1)}}.keyboardShortcut(.tab,modifiers:[.control,.shift]).disabled(model.sheet != nil)
                 Menu(tr("Switch to Terminal")) {
                     ForEach(1...9,id:\.self) { number in
-                        Button(number==9 ? tr("Last Terminal"):tr("Terminal {0}", number)){model.jump(number)}
+                        Button(number==9 ? tr("Last Terminal"):tr("Terminal {0}", number)){runMainCommand{model.jump(number)}}
                             .keyboardShortcut(KeyEquivalent(Character(String(number))))
-                            .disabled(number==9 ? model.consoles.isEmpty:model.consoles.count<number)
+                            .disabled(model.sheet != nil || (number==9 ? model.consoles.isEmpty:model.consoles.count<number))
                     }
                 }
                 Divider()
-                Button(tr("Increase Text Size")){model.zoom(1)}.keyboardShortcut("=")
-                Button(tr("Decrease Text Size")){model.zoom(-1)}.keyboardShortcut("-")
-                Button(tr("Actual Size")){model.fontSize=14}.keyboardShortcut("0")
+                Button(tr("Increase Text Size")){runMainCommand{model.zoom(1)}}.keyboardShortcut("=").disabled(model.sheet != nil)
+                Button(tr("Decrease Text Size")){runMainCommand{model.zoom(-1)}}.keyboardShortcut("-").disabled(model.sheet != nil)
+                Button(tr("Actual Size")){runMainCommand{model.fontSize=14}}.keyboardShortcut("0").disabled(model.sheet != nil)
             }
         }
     }
@@ -96,7 +109,9 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         return .terminateNow
     }
     func applicationWillTerminate(_ notification:Notification) {
+        AskPassBroker.shared.stop()
         guard let model else {return}
+        model.previewFeed.stop()
         model.recovery?.shutdown()
         for c in model.consoles {c.stop()}
     }

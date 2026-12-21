@@ -211,4 +211,67 @@ final class AppearanceTests:XCTestCase {
         XCTAssertFalse(reloaded.translucentCells)
         XCTAssertEqual(reloaded.terminalPadding,.compact)
     }
+
+    func testScanMonospaceFamiliesRunsOffMainThreadSafely() async {
+        let families=await Task.detached(priority:.userInitiated) {
+            TerminalFont.scanMonospaceFamilies()
+        }.value
+        XCTAssertFalse(families.isEmpty)
+        XCTAssertTrue(families.contains("Menlo"))
+        XCTAssertFalse(families.contains("Arial Unicode MS"))
+        XCTAssertFalse(families.contains(where:{$0.hasPrefix(".")}))
+        XCTAssertFalse(families.contains(where:{$0.lowercased().contains("emoji")}))
+        XCTAssertFalse(families.contains(where:{$0.lowercased().contains("propo")}))
+    }
+
+    func testGhosttySymlinkAndInvalidThemes() throws {
+        let fm=FileManager.default
+        let dir=fm.temporaryDirectory.appendingPathComponent("RelayThemeTest-"+UUID().uuidString)
+        try fm.createDirectory(at:dir,withIntermediateDirectories:true)
+        defer {try? fm.removeItem(at:dir)}
+
+        let target=dir.appendingPathComponent("real-theme")
+        try "background = #1a1b26\nforeground = #c0caf5\n".write(to:target,atomically:true,encoding:.utf8)
+        let link=dir.appendingPathComponent("LinkedTheme")
+        try fm.createSymbolicLink(at:link,withDestinationURL:target)
+
+        let parsed=try XCTUnwrap(TerminalTheme.read(link))
+        XCTAssertEqual(parsed.name,"LinkedTheme")
+        XCTAssertEqual(parsed.bg,0x1a1b26)
+        XCTAssertEqual(parsed.fg,0xc0caf5)
+
+        let invalid=dir.appendingPathComponent("broken")
+        try "background = #111111\nforeground = #111111\n".write(to:invalid,atomically:true,encoding:.utf8)
+        XCTAssertNil(TerminalTheme.read(invalid))
+    }
+
+    @MainActor func testWorkspaceCorruptUserDefaultsSelfHeals() throws {
+        let suite="Relay.CorruptAppearanceTests."+UUID().uuidString
+        let defaults=try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer {defaults.removePersistentDomain(forName:suite)}
+
+        defaults.set(0.0,forKey:"terminalOpacity")
+        defaults.set(10.0,forKey:"terminalLineHeight")
+        defaults.set("invalid-glass",forKey:"terminalGlass")
+        defaults.set("invalid-padding",forKey:"terminalPadding")
+        defaults.set(999.0,forKey:"terminalSize")
+
+        let model=Workspace(store:defaults)
+        XCTAssertEqual(model.backgroundOpacity,WindowSurface.minOpacity,accuracy:0.0001)
+        XCTAssertEqual(model.effectiveTerminalOpacity,WindowSurface.minOpacity,accuracy:0.0001)
+        XCTAssertEqual(model.lineHeight,WindowSurface.maxLineHeight,accuracy:0.0001)
+        XCTAssertEqual(model.glass,.off)
+        XCTAssertEqual(model.terminalPadding,.standard)
+        XCTAssertEqual(model.fontSize,26,accuracy:0.0001)
+    }
+
+    func testCardGridPaginationClamping() {
+        XCTAssertEqual(CardGrid.clampedPage(2,pages:2),1)
+        XCTAssertEqual(CardGrid.clampedPage(-3,pages:2),0)
+        XCTAssertEqual(CardGrid.clampedPage(5,pages:0),0)
+        // When pages shrinks from 3 -> 2 while page == 2, one step back goes directly to page 0.
+        XCTAssertEqual(CardGrid.stepPage(2,delta:-1,pages:2),0)
+        XCTAssertEqual(CardGrid.stepPage(2,delta:1,pages:2),1)
+        XCTAssertEqual(CardGrid.stepPage(0,delta:-1,pages:2),0)
+    }
 }

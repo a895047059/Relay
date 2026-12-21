@@ -64,7 +64,7 @@ struct TransferRow:Identifiable,Equatable {
             case .success(let files):
                 urls=files;directory=dest;show(0)
             case .failure:
-                loading=false;error=tr("Cannot read this folder. Choose another location.")
+                rows=[];urls=[];more=false;page=0;loading=false;error=tr("Cannot read this folder. Choose another location.")
             }
         }
     }

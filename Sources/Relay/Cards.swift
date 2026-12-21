@@ -9,18 +9,25 @@ struct CardGrid:View {
     @AppStorage("cardLive") private var live=true
     @State private var visible=true
     @State private var page=0
+    static func clampedPage(_ page:Int,pages:Int)->Int {
+        max(0,min(page,max(1,pages)-1))
+    }
+    static func stepPage(_ page:Int,delta:Int,pages:Int)->Int {
+        clampedPage(clampedPage(page,pages:pages)+delta,pages:pages)
+    }
     var pages:Int {max(1,(entries.count+11)/12)}
-    var shown:[RemoteSession] {Array(entries.dropFirst(min(page,pages-1)*12).prefix(12))}
+    var shown:[RemoteSession] {Array(entries.dropFirst(Self.clampedPage(page,pages:pages)*12).prefix(12))}
     var body:some View {
+        let current=Self.clampedPage(page,pages:pages)
         let key=visible && m.active==nil ? FeedKey(host:host,items:live ? shown:[],revision:m.revision):nil
         VStack(alignment:.leading,spacing:13) {
             HStack(spacing:7) {
                 PreviewClock(feed:feed,live:live,reconnect:{m.revision+=1})
                 Spacer()
                 if pages>1 {
-                    Tool("chevron.left",tr("Previous Page")){page=max(0,page-1)}.disabled(page==0)
-                    Text("\(min(page+1,pages)) / \(pages)")
-                    Tool("chevron.right",tr("Next Page")){page=min(page+1,pages-1)}.disabled(page+1>=pages)
+                    Tool("chevron.left",tr("Previous Page")){page=Self.stepPage(page,delta:-1,pages:pages)}.disabled(current==0)
+                    Text("\(current+1) / \(pages)")
+                    Tool("chevron.right",tr("Next Page")){page=Self.stepPage(page,delta:1,pages:pages)}.disabled(current+1>=pages)
                 }
                 Button {live.toggle()} label:{
                     Label(live ? tr("Hide Preview"):tr("Show Preview"),systemImage:live ? "eye.slash":"eye")
@@ -36,6 +43,10 @@ struct CardGrid:View {
             }
         }
         .task(id:key){if let key {await feed.run(key)}}
+        .onChange(of:pages) { _,next in
+            let clamped=Self.clampedPage(page,pages:next)
+            if page != clamped {page=clamped}
+        }
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didMiniaturizeNotification)) {_ in visible=false}
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didDeminiaturizeNotification)) {_ in visible=true}
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didHideNotification)) {_ in visible=false}

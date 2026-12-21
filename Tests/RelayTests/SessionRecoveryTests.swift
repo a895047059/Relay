@@ -14,7 +14,7 @@ final class SessionRecoveryTests:XCTestCase {
         defer {model.recovery?.shutdown()}
         try body(model,store)
     }
-    private func saved(_ store:UserDefaults) throws -> UpdateSessions {
+    @MainActor private func saved(_ store:UserDefaults) throws -> UpdateSessions {
         let data=try XCTUnwrap(store.data(forKey:SessionRecovery.key))
         XCTAssertFalse(String(decoding:data,as:UTF8.self).contains("private-"))
         return try JSONDecoder().decode(UpdateSessions.self,from:data)
@@ -265,4 +265,174 @@ final class SessionRecoveryTests:XCTestCase {
             XCTAssertTrue(model.active === nonMismatchTab)
         }
     }
+
+    @MainActor func testAuthFailureGuardUsesNonEmptyTailOnTallTerminal() async throws {
+        try exercise { model, _ in
+            model.startRecovery(build:28)
+            for message in [
+                "Permission denied (publickey).\r\n",
+                "Host key verification failed.\r\n",
+                "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\r\n",
+            ] {
+                model.open(host,sample)
+                let c=try XCTUnwrap(model.active)
+                // Default terminal height is 540pt (~30+ rows); error is on row 0 while bottom 10 rows are blank.
+                c.terminal.feed(text:message)
+                c.processTerminated(source:c.terminal,exitCode:255)
+                XCTAssertTrue(c.disconnected)
+                XCTAssertFalse(c.retryPending,"Auth/host-key failure must not schedule retry: \(message)")
+                XCTAssertEqual(c.reconnectAttempts,0)
+                model.close(c,force:true)
+            }
+        }
+    }
+
+    @MainActor func testBackgroundNeedsNegotiationTabPersistedAcrossShutdown() async throws {
+        try exercise { model,store in
+            model.startRecovery(build:28)
+            let bgItem=RemoteSession(kind:.tmux,name:"bg-work",instance:"100-200-$1")
+            let fgTab=model.makeConsole(host,sample,create:false,codex:false,resuming:true)
+            let bgTab=model.makeConsole(host,bgItem,create:false,codex:false,resuming:true)
+            let bgNonce=try XCTUnwrap(bgTab.mismatchNonce)
+            model.consoles=[fgTab,bgTab]
+            model.active=fgTab
+
+            bgTab.setTerminalTitle(source:bgTab.terminal,title:bgNonce)
+            bgTab.processTerminated(source:bgTab.terminal,exitCode:1)
+            XCTAssertTrue(bgTab.ended)
+            XCTAssertTrue(bgTab.needsNegotiation)
+            XCTAssertFalse(bgTab.disconnected)
+
+            model.recovery?.shutdown()
+            let persisted=try saved(store).tabs.map(\.name)
+            XCTAssertEqual(Set(persisted),Set(["main","bg-work"]))
+        }
+    }
+
+    @MainActor func testDowngradeKeepsMonitoringActiveWithoutOverwriting() async throws {
+        try exercise { model,store in
+            let snapshot=try JSONEncoder().encode(UpdateSessions(buildNumber:29,tabs:[]))
+            store.set(snapshot,forKey:SessionRecovery.key)
+            model.startRecovery(build:28)
+            XCTAssertEqual(model.recovery?.isMonitoring,true)
+            model.open(host,sample)
+            model.recovery?.shutdown()
+            XCTAssertEqual(store.data(forKey:SessionRecovery.key),snapshot)
+        }
+    }
+
+    @MainActor func testNetworkReturnedInterruptsBackoffSleepAndCoalescesByHostID() async throws {
+        let suite=UUID().uuidString
+        let store=try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer {store.removePersistentDomain(forName:suite)}
+        let model=Workspace(store:store)
+        var renamed=host;renamed.name="Renamed Work";renamed.unlockID=nil
+        model.hosts=[renamed];model.selected=renamed
+
+        let second=RemoteSession(kind:.zmx,name:"second",instance:"77-88")
+        let probeExpectation=expectation(description:"single coalesced probe")
+        let probeCounter=ProbeCounter()
+        let recovery=SessionRecovery(model,build:28,delays:[60]) { inspected in
+            let count=probeCounter.increment()
+            if count==1 { probeExpectation.fulfill() }
+            return Inventory("R_PLATFORM\tLinux-x86_64\nR_T\tmain\tzsh\t1\t2\t44-55-$0\nR_Z\tsecond\t\t1\t2\t77-88\n")
+        }
+        model.recovery=recovery
+        recovery.start()
+        defer {
+            recovery.shutdown()
+            for c in model.consoles { c.stop() }
+        }
+
+        // Two consoles on the same host.id whose Host structs differ in display name/metadata.
+        let c1=model.makeConsole(host,sample,create:false,codex:false)
+        let c2=model.makeConsole(renamed,second,create:false,codex:false)
+        // Shrink c2 below minimum threshold to verify resume size guard preserves default frame.
+        c2.terminal.setFrameSize(CGSize(width:40,height:20))
+        model.consoles=[c1,c2]
+        model.active=c1
+
+        c1.processTerminated(source:c1.terminal,exitCode:255)
+        c2.processTerminated(source:c2.terminal,exitCode:255)
+        XCTAssertTrue(c1.retryPending)
+        XCTAssertTrue(c2.retryPending)
+
+        // Interrupt the 60s backoff sleep immediately via networkReturned().
+        recovery.networkReturned()
+        await fulfillment(of:[probeExpectation],timeout:2.0)
+        try await Task.sleep(for:.milliseconds(150))
+
+        XCTAssertEqual(probeCounter.value,1,"Tabs on the same host.id must coalesce into a single probe")
+        XCTAssertFalse(model.consoles[0] === c1)
+        XCTAssertFalse(model.consoles[1] === c2)
+        XCTAssertTrue(model.active === model.consoles[0])
+        XCTAssertGreaterThan(model.consoles[1].terminal.frame.size.width,120)
+    }
+
+    @MainActor func testHostChangeClearsRetryPendingAndActivateContinuesOnBlockedNegotiate() async throws {
+        try exercise { model,store in
+            model.startRecovery(build:28)
+            var editable=host;editable.custom=true
+            model.hosts=[editable];model.selected=editable
+            model.open(editable,sample)
+            let c=try XCTUnwrap(model.active)
+            c.processTerminated(source:c.terminal,exitCode:255)
+            XCTAssertTrue(c.retryPending)
+
+            // Changing destination must clear stale retryPending.
+            var moved=editable;moved.port="2222"
+            model.saveHost(moved)
+            XCTAssertFalse(c.retryPending)
+
+            // Background tab with needsNegotiation whose host changed must still activate and save.
+            let bg=model.makeConsole(editable,RemoteSession(kind:.zmx,name:"bg",instance:"1-2"),create:false,codex:false,resuming:true)
+            bg.ended=true;bg.needsNegotiation=true
+            model.consoles.append(bg)
+            model.activate(bg)
+            XCTAssertTrue(model.active === bg)
+            XCTAssertNotNil(store.data(forKey:SessionRecovery.key))
+        }
+    }
+
+    @MainActor func testUnavailableTabsClearedWhenHostReturnsAndBackfillAdoptsInstance() async throws {
+        try exercise { model,store in
+            let tab=UpdateSessions.Tab(
+                hostID:host.id,destination:UpdateSessions.Tab.fingerprint(host),
+                kind:.tmux,name:"main",instance:"44-55-$0",legacySymbols:false,
+                lastOpened:1,lastAction:Date(),active:true,size:CGSize(width:800,height:540)
+            )
+            store.set(try JSONEncoder().encode(UpdateSessions(buildNumber:28,tabs:[tab])),forKey:SessionRecovery.key)
+
+            let copy=Workspace(store:store)
+            copy.hosts=[]
+            copy.startRecovery(build:28)
+            defer { copy.recovery?.shutdown() }
+            XCTAssertTrue(copy.consoles.isEmpty)
+            XCTAssertEqual(try saved(store).tabs.count,1)
+
+            // Host returns and user opens the session with empty instance (e.g. fresh create/negotiate).
+            copy.hosts=[host];copy.selected=host
+            let fresh=RemoteSession(kind:.tmux,name:"main",instance:"")
+            copy.open(host,fresh)
+            let active=try XCTUnwrap(copy.active)
+            active.autoNegotiated=true
+            XCTAssertTrue(active.item.instance.isEmpty)
+
+            // Inventory refresh backfills instance without duplicating unavailable entries.
+            let inv=Inventory("R_PLATFORM\tLinux-x86_64\nR_T\tmain\tzsh\t1\t2\t99-100-$3\n")
+            copy.backfillSessionIdentities(from:inv,for:host)
+            XCTAssertEqual(active.item.instance,"99-100-$3")
+            XCTAssertFalse(active.autoNegotiated)
+            let persisted=try saved(store).tabs
+            XCTAssertEqual(persisted.count,1)
+            XCTAssertEqual(persisted.first?.instance,"99-100-$3")
+        }
+    }
+}
+
+private final class ProbeCounter: @unchecked Sendable {
+    private let lock=NSLock()
+    private var count=0
+    var value:Int { lock.withLock { count } }
+    func increment()->Int { lock.withLock { count+=1; return count } }
 }

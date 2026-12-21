@@ -33,7 +33,7 @@ struct Host: Codable, Identifiable, Hashable {
         (Host.safe(address) || (!custom && address.isEmpty)) && (user.isEmpty || Host.safe(user)) && (port.isEmpty || (1...65535).contains(Int(port) ?? 0))
     }
     static func safe(_ value:String) -> Bool {
-        !value.isEmpty && !value.hasPrefix("-") && value.utf8.count <= 255 &&
+        !value.isEmpty && value != "." && value != ".." && !value.hasPrefix("-") && value.utf8.count <= 255 &&
         value.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.union(CharacterSet(charactersIn:".-_:")).contains($0) }
     }
     func matches(_ search:String) -> Bool {
@@ -58,6 +58,30 @@ struct HostReader {
         guard Darwin.glob(full,0,nil,&result) == 0 else { return [] }
         return (0..<Int(result.gl_matchc)).compactMap { i in result.gl_pathv[i].map { String(cString:$0) } }
     }
+    static func tokenize(_ line:String) -> [String] {
+        var tokens=[String](), current="", quote:Character?=nil
+        var hasToken=false
+        for ch in line {
+            if let q=quote {
+                if ch == q { quote=nil }
+                else { current.append(ch) }
+                continue
+            }
+            if ch == "#" { break }
+            if ch == "\"" || ch == "'" {
+                quote=ch; hasToken=true
+                continue
+            }
+            if ch.isWhitespace || (tokens.isEmpty && ch == "=") {
+                if hasToken { tokens.append(current); current=""; hasToken=false }
+                continue
+            }
+            if tokens.count == 1 && !hasToken && ch == "=" { continue }
+            current.append(ch); hasToken=true
+        }
+        if hasToken { tokens.append(current) }
+        return tokens
+    }
     private mutating func read(_ url:URL,group:String,depth:Int) -> [Host] {
         guard depth < 16,seen.insert(url.resolvingSymlinksInPath().path).inserted,
               let data = try? String(contentsOf:url,encoding:.utf8) else { return [] }
@@ -70,13 +94,13 @@ struct HostReader {
                 desc = ""; active = []; continue
             }
             if value.hasPrefix("# @desc ") { desc = String(value.dropFirst(8)); continue }
-            let parts = value.prefix(while:{$0 != "#"}).split(whereSeparator:{$0.isWhitespace || $0 == "="}).map { $0.trimmingCharacters(in:CharacterSet(charactersIn:"\"'")) }
-            guard parts.count > 1 else { continue }
+            let parts = Self.tokenize(value)
+            guard parts.count > 1, !parts[1].isEmpty else { continue }
             let arg = parts[1]
             switch parts[0].lowercased() {
             case "include":
                 active = []; desc = ""
-                for token in parts.dropFirst() {
+                for token in parts.dropFirst() where !token.isEmpty {
                     for path in includes(token) {
                         let child = URL(fileURLWithPath:path)
                         items += read(child,group:child.deletingPathExtension().lastPathComponent,depth:depth+1)
@@ -133,6 +157,9 @@ struct RemoteSession:Identifiable,Hashable {
     static func validName(_ name:String) -> Bool {
         name.utf8.count <= 64 && Host.safe(name) && !name.contains(":") && !name.hasPrefix(".")
     }
+    static func validName(_ name:String, for kind:Kind) -> Bool {
+        validName(name) && (kind != .tmux || !name.contains("."))
+    }
 }
 struct Inventory:Equatable {
     var platform = ""
@@ -141,14 +168,16 @@ struct Inventory:Equatable {
     var entries = [RemoteSession]()
     var home = ""
     init(_ raw:String = "") {
-        for line in raw.components(separatedBy:"\n") {
+        for rawLine in raw.components(separatedBy:"\n") {
+            var line = rawLine
+            while line.last == "\r" { line.removeLast() }
             let f = line.components(separatedBy:"\t")
             guard f.count >= 2 else { continue }
             switch f[0] {
             case "R_PLATFORM": platform = f[1].replacingOccurrences(of:"Darwin",with:"macos").replacingOccurrences(of:"Linux",with:"linux").replacingOccurrences(of:"arm64",with:"aarch64")
             case "R_HOME": home = f[1]
-            case "R_HAS_Z": zmx = true
-            case "R_HAS_T": tmux = true
+            case "R_HAS_Z": zmx = f[1] == "1"
+            case "R_HAS_T": tmux = f[1] == "1"
             case "R_Z","R_T":
                 guard RemoteSession.validName(f[1]) else { continue }
                 entries.append(RemoteSession(kind:f[0]=="R_Z" ? .zmx : .tmux,name:f[1],program:f.count>2 ? f[2]:"",connected:f.count>3 && f[3] != "0",legacySymbols:f.count<5 || f[4] != "2",instance:f.count>5 ? f[5]:"",

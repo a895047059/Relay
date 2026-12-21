@@ -108,7 +108,7 @@ struct DownloadChoice {
         window=w;hidden=false
     }
     func clearWindow() {
-        hidden=true;NotificationCenter.default.removeObserver(self,name:LanguageSettings.changed,object:nil)
+        hidden=true
         window=nil
         reject()
         if !downloading {cancel()}

@@ -60,4 +60,17 @@ final class UploadMeterTests:XCTestCase {
         let cleared=await waitUntil {meter.percent==nil}
         XCTAssertTrue(cleared,"UploadMeter should clear after completion animation")
     }
+
+    func testUploadOverlayAnchorRespectsTopInsetAndTinyHeight() {
+        let compact=UploadOverlay.anchorY(height:400,rows:20,line:5,startRow:2,optimalHeight:320,topInset:TerminalPadding.compact.inset.height)
+        let standard=UploadOverlay.anchorY(height:400,rows:20,line:5,startRow:2,optimalHeight:320,topInset:TerminalPadding.standard.inset.height)
+        let relaxed=UploadOverlay.anchorY(height:400,rows:20,line:5,startRow:2,optimalHeight:320,topInset:TerminalPadding.relaxed.inset.height)
+        XCTAssertEqual(standard-compact,6,accuracy:0.01)
+        XCTAssertEqual(relaxed-standard,4,accuracy:0.01)
+
+        // Tiny / zero height must never return a negative or below-floor anchor.
+        XCTAssertEqual(UploadOverlay.anchorY(height:0,rows:20,line:5,startRow:2,optimalHeight:320,topInset:12),8,accuracy:0.01)
+        XCTAssertEqual(UploadOverlay.anchorY(height:10,rows:20,line:5,startRow:2,optimalHeight:320,topInset:12),8,accuracy:0.01)
+        XCTAssertEqual(UploadOverlay.anchorY(height:400,rows:0,line:nil,startRow:0,optimalHeight:0,topInset:12),8,accuracy:0.01)
+    }
 }

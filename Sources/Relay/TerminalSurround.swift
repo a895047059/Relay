@@ -118,7 +118,7 @@ final class TerminalSurround:NSView {
             return self.route(event)
         }
     }
-    private func route(_ event:NSEvent)->NSEvent? {
+    func route(_ event:NSEvent)->NSEvent? {
         guard let window,event.window === window,window.attachedSheet == nil,
               let c=console,c.surround === self,c.terminal.superview === self else {return event}
         if event.type == .scrollWheel || event.type == .rightMouseDown {
@@ -140,6 +140,7 @@ final class TerminalSurround:NSView {
         guard window.firstResponder === c.terminal else {return event}
         c.inputRevision &+= 1
         c.acknowledge()
+        if c.terminal.hasMarkedText() {return event}
         let selected=c.frameSelected
         if selected {c.frameSelected=false}
         let flags=event.modifierFlags.intersection([.shift,.command,.option,.control])
@@ -147,7 +148,6 @@ final class TerminalSurround:NSView {
             if !event.isARepeat {back?()}
             return nil
         }
-        if c.terminal.hasMarkedText() {return event}
         if (event.keyCode==36 || event.keyCode==76) && c.sending && flags.isEmpty {
             NSSound.beep();return nil
         }

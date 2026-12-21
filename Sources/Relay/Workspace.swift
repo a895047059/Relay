@@ -1,4 +1,6 @@
 import SwiftUI
+import CoreText
+import os
 
 enum Sheet: String,Identifiable {
     case add, create, prefs, edit, shortcuts
@@ -40,7 +42,7 @@ enum Sheet: String,Identifiable {
     @Published var lineHeight:Double {
         didSet {
             let clamped=WindowSurface.clampLineHeight(lineHeight)
-            if abs(clamped-lineHeight) > 0.0001 { lineHeight=clamped; return }
+            if !lineHeight.isFinite || abs(clamped-lineHeight) > 0.0001 { lineHeight=clamped; return }
             store.set(clamped,forKey:"terminalLineHeight")
             applyTypography()
         }
@@ -60,7 +62,7 @@ enum Sheet: String,Identifiable {
     @Published var backgroundOpacity:Double {
         didSet {
             let clamped=WindowSurface.clampOpacity(backgroundOpacity)
-            if abs(clamped-backgroundOpacity) > 0.0001 { backgroundOpacity=clamped; return }
+            if !backgroundOpacity.isFinite || abs(clamped-backgroundOpacity) > 0.0001 { backgroundOpacity=clamped; return }
             store.set(clamped,forKey:"terminalOpacity")
             applySurface()
         }
@@ -88,8 +90,12 @@ enum Sheet: String,Identifiable {
     private func applyColors() {
         for c in consoles { c.apply(theme,contrast:contrast,opacity:effectiveTerminalOpacity,translucentCells:translucentCells) }
     }
-    private func applyTypography() {
-        for c in consoles { c.resizeFont(fontSize,style:lettering,family:fontFamily,lineHeight:lineHeight) }
+    private func applyTypography(force:Bool=false) {
+        for c in consoles { c.resizeFont(fontSize,style:lettering,family:fontFamily,lineHeight:lineHeight,force:force) }
+    }
+    func handleRegisteredFontsChanged() {
+        objectWillChange.send()
+        applyTypography(force:true)
     }
     private func applySurface() {
         for c in consoles { c.updateSurface(opacity:effectiveTerminalOpacity,translucentCells:translucentCells) }
@@ -101,8 +107,8 @@ enum Sheet: String,Identifiable {
     @Published var sessionError:String?
     @Published var fontSize:Double=14 {
         didSet {
-            let clamped=max(10,min(26,fontSize))
-            if clamped != fontSize { fontSize=clamped; return }
+            let clamped=fontSize.isFinite ? max(10,min(26,fontSize)) : 14
+            if !fontSize.isFinite || clamped != fontSize { fontSize=clamped; return }
             store.set(clamped,forKey:"terminalSize")
             applyTypography()
         }
@@ -129,6 +135,7 @@ enum Sheet: String,Identifiable {
         return false
     }
     private var request=UUID()
+    private let fontObserverBox=OSAllocatedUnfairLock<NSObjectProtocol?>(initialState:nil)
     let store:UserDefaults
     init(store:UserDefaults = .standard) {
         self.store=store
@@ -145,10 +152,35 @@ enum Sheet: String,Identifiable {
         if let data=store.data(forKey:"customHosts"),let value=try? JSONDecoder().decode([Host].self,from:data) {custom=value}
         if let data=store.data(forKey:"importedOverrides"),let value=try? JSONDecoder().decode([String:Host].self,from:data) {imported=value}
         pinned=Set(store.stringArray(forKey:"pins") ?? [])
-        fontSize=max(10,min(26,store.object(forKey:"terminalSize") as? Double ?? 14))
+        let savedSize=store.object(forKey:"terminalSize") as? Double ?? 14
+        fontSize=savedSize.isFinite ? max(10,min(26,savedSize)) : 14
         reload()
         let last=store.string(forKey:"lastHost")
         selected=hosts.first{$0.id==last} ?? hosts.first
+        let observer=NotificationCenter.default.addObserver(
+            forName:Notification.Name(kCTFontManagerRegisteredFontsChangedNotification as String),
+            object:nil,
+            queue:.main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleRegisteredFontsChanged()
+            }
+        }
+        fontObserverBox.withLock { $0 = observer }
+    }
+    deinit {
+        if let observer=fontObserverBox.withLock({ let o=$0; $0=nil; return o }) {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+    private func reconcileRetriesForHostChanges() {
+        for c in consoles where c.retryPending {
+            let valid=hosts.contains(where:{$0.sameDestination(as:c.host) && $0.custom==c.host.custom})
+            if !valid {
+                c.retryPending=false
+                c.reconnectAttempts=0
+            }
+        }
     }
     func reload() {
         var reader=HostReader()
@@ -161,6 +193,7 @@ enum Sheet: String,Identifiable {
             h.group=original.group
             return h
         }
+        reconcileRetriesForHostChanges()
         if let current=selected { selected=hosts.first{$0.id==current.id} ?? hosts.first }
     }
     func pin(_ host:Host) {
@@ -189,6 +222,7 @@ enum Sheet: String,Identifiable {
         store.set(try? JSONEncoder().encode(custom),forKey:"customHosts")
         reload();inventory=nil;problem=""
         if let h=selected {select(h)}
+        else {request=UUID();busy=false;recovery?.save()}
     }
     func presented(_ entry:RemoteSession,on host:Host)->RemoteSession {
         guard let open=consoles.first(where:{$0.host.sameDestination(as:host) && $0.item.id==entry.id && !$0.ended}),
@@ -202,6 +236,7 @@ enum Sheet: String,Identifiable {
             if let other=consoles.filter({!$0.isLocal}).max(by:{$0.lastOpened<$1.lastOpened}) {activate(other)}
             else {active=nil;sidebar=true;recovery?.save()}
         } else if let selected {select(selected)}
+        else {active=nil;sidebar=true;recovery?.save()}
     }
     func select(_ host:Host) {
         let same=selected==host
@@ -222,6 +257,7 @@ enum Sheet: String,Identifiable {
                 let list=try await SSH.inspect(h)
                 guard key==request else {return}
                 rememberPlatform(list,for:h)
+                backfillSessionIdentities(from:list,for:h)
                 let next=list.preservingOrder(of:inventory)
                 if inventory != next {inventory=next}
                 if previewFeed.offline {revision+=1}
@@ -232,11 +268,21 @@ enum Sheet: String,Identifiable {
             busy=false
         }
     }
+    func backfillSessionIdentities(from list:Inventory,for host:Host) {
+        for c in consoles where !c.isLocal && !c.ended && c.item.kind != .plain &&
+            c.item.instance.isEmpty && c.host.sameDestination(as:host) && c.host.custom == host.custom {
+            if let live=list.entries.first(where:{$0.id==c.item.id && $0.hasInstanceID && $0.connected}) {
+                c.adoptSessionIdentity(live.instance)
+            }
+        }
+    }
     func open(_ h:Host,_ entry:RemoteSession,create:Bool=false, codex:Bool=false,allowRecreate:Bool=true) {
         if entry.kind != .plain,let existing=consoles.first(where:{$0.host.sameDestination(as:h) && $0.item.id==entry.id && !$0.ended}) {
             activate(existing);return
         }
         if entry.kind != .plain {
+            let stale=consoles.filter { $0.ended && $0.host.sameDestination(as:h) && $0.item.id==entry.id }
+            for c in stale { c.stop() }
             consoles.removeAll { $0.ended && $0.host.sameDestination(as:h) && $0.item.id==entry.id }
         }
         let console=makeConsole(h,entry,create:create,codex:codex,allowRecreate:!create && allowRecreate)
@@ -280,8 +326,7 @@ enum Sheet: String,Identifiable {
             store.set(c.host.id,forKey:"lastHost")
         }
         if !c.isLocal,c.ended,c.needsNegotiation,!c.autoNegotiated {
-            negotiate(c,automatic:true)
-            return
+            if negotiate(c,automatic:true) { return }
         }
         recovery?.save()
         DispatchQueue.main.async { [weak self] in if self?.active === c {c.focus()} }
@@ -298,6 +343,7 @@ enum Sheet: String,Identifiable {
             if let next=consoles.max(by:{$0.lastOpened < $1.lastOpened}) {activate(next)}
             else if c.isLocal {active=nil;sidebar=true}
             else if let h=selected {select(h)}
+            else {active=nil;sidebar=true}
         }
         recovery?.save()
     }
@@ -308,14 +354,15 @@ enum Sheet: String,Identifiable {
         }
         negotiate(c,automatic:false)
     }
-    private func negotiate(_ c:Console,automatic:Bool) {
+    @discardableResult
+    private func negotiate(_ c:Console,automatic:Bool)->Bool {
         guard let index=consoles.firstIndex(where:{$0.id==c.id}),
               let h=hosts.first(where:{$0.id==c.host.id}),
               h.sameDestination(as:c.host),h.custom==c.host.custom else {
             if !automatic {
                 sessionError=tr("Server settings changed. Reopen it from the server list.")
             }
-            return
+            return false
         }
         let wasActive = active === c
         let restartCreation=c.requestedCreation && !c.started
@@ -333,6 +380,7 @@ enum Sheet: String,Identifiable {
         consoles[index]=next
         if wasActive { activate(next) }
         else { recovery?.save() }
+        return true
     }
     func jump(_ number:Int) {
         let ordered=openServers().flatMap(\.sessions)

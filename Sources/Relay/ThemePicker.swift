@@ -29,6 +29,7 @@ struct ThemeBrowser:View {
     @State private var tab:AppearanceTab
     @State private var files=[URL]()
     @State private var monoFamilies:[String]=TerminalFont.cachedMonospaceFamilies() ?? []
+    @State private var fontGeneration=0
     @State private var search=""
     @State private var problem=""
     @State private var library=false
@@ -36,7 +37,7 @@ struct ThemeBrowser:View {
         _tab = State(initialValue:initialTab)
     }
     private var chrome:WorkspaceColors {m.chrome}
-    private var opacityPercent:Int { Int((m.backgroundOpacity * 100).rounded()) }
+    private var opacityPercent:Int { Int((m.effectiveTerminalOpacity * 100).rounded()) }
 
     var body:some View {
         VStack(alignment:.leading,spacing:12) {
@@ -76,7 +77,7 @@ struct ThemeBrowser:View {
             guard library,files.isEmpty else {return}
             files=await Task.detached(priority:.utility){ TerminalTheme.ghostty() }.value
         }
-        .task(id:tab) {
+        .task(id:"\(tab.rawValue)-\(fontGeneration)") {
             guard tab == .text,monoFamilies.isEmpty else {return}
             if let cached=TerminalFont.cachedMonospaceFamilies() {
                 monoFamilies=cached
@@ -85,6 +86,10 @@ struct ThemeBrowser:View {
             let scanned=await Task.detached(priority:.userInitiated){ TerminalFont.scanMonospaceFamilies() }.value
             TerminalFont.storeMonospaceFamilies(scanned)
             monoFamilies=scanned
+        }
+        .onReceive(NotificationCenter.default.publisher(for:Notification.Name(kCTFontManagerRegisteredFontsChangedNotification as String))) { _ in
+            monoFamilies=[]
+            fontGeneration &+= 1
         }
     }
 
@@ -396,7 +401,7 @@ struct ThemeBrowser:View {
                     m.translucentCells = true
                     m.terminalPadding = .standard
                 }.buttonStyle(.plain).font(.system(size:11.5)).foregroundStyle(chrome.quiet)
-                    .disabled(m.glass == .off && m.backgroundOpacity >= 0.999 && m.terminalPadding == .standard)
+                    .disabled(m.glass == .off && m.backgroundOpacity >= 0.999 && m.translucentCells && m.terminalPadding == .standard)
             }
         }
     }
@@ -425,7 +430,7 @@ struct ThemeBrowser:View {
             HStack {
                 TextField(tr("Search Ghostty themes"),text:$search).textFieldStyle(.roundedBorder)
                 Text(String(files.count)).foregroundStyle(chrome.quiet)
-                Button(tr("Import…")){let p=NSOpenPanel();p.showsHiddenFiles=true;if p.runModal() == .OK,let url=p.url {choose(url)} }
+                Button(tr("Import…")){importThemeFile()}
             }
             ScrollView {
                 LazyVStack(spacing:1) {
@@ -443,6 +448,30 @@ struct ThemeBrowser:View {
                 }
             }
         }
+    }
+
+    private func importThemeFile() {
+        let panel=NSOpenPanel()
+        panel.showsHiddenFiles=true
+        let hostWindow=NSApp.mainWindow ?? NSApp.windows.first(where:\.isVisible)
+        let handle:(NSApplication.ModalResponse)->Void = { response in
+            guard response == .OK,let url=panel.url else {return}
+            if let t=TerminalTheme.read(url) {
+                m.setTheme(t,file:url)
+                problem=""
+            } else {
+                let message=tr("No valid foreground and background colors. Choose a Ghostty theme.")
+                problem=message
+                let alert=NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText=message
+                alert.informativeText=url.lastPathComponent
+                if let w=hostWindow { alert.beginSheetModal(for:w) }
+                else { alert.runModal() }
+            }
+        }
+        if let w=hostWindow { panel.beginSheetModal(for:w,completionHandler:handle) }
+        else { panel.begin(completionHandler:handle) }
     }
 
     private func choose(_ url:URL) {

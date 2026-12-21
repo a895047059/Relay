@@ -93,6 +93,8 @@ import os
     private var resumeIdentityMismatch=false
     private var sampling: DispatchSourceUserDataAdd?
     private let outputQueued = OSAllocatedUnfairLock(initialState:false)
+    private var identityTask:Task<Void,Never>?
+    private var uploadTask:Task<Void,Never>?
     private var fontSize:Double = 14
     private var lettering=TerminalLettering.saved
     private var fontFamily=TerminalFont.saved()
@@ -180,7 +182,7 @@ import os
                 if !self.connected {
                     self.waiting=false;self.connected=true
                     if self.requestedCreation || self.negotiatedConnection || self.item.instance.isEmpty {
-                        Task { [weak owner=self] in await owner?.syncSessionIdentity() }
+                        self.startIdentitySync()
                     }
                 }
                 let moreOutput=self.outputQueued.withLock{$0}
@@ -188,35 +190,51 @@ import os
             }
         }
     }
+    private func startIdentitySync() {
+        guard item.kind != .plain,identityTask == nil else {return}
+        identityTask=Task { [weak self] in
+            await self?.syncSessionIdentity()
+        }
+    }
+    func adoptSessionIdentity(_ instance:String) {
+        guard !ended,item.kind != .plain else {return}
+        var candidate=item;candidate.instance=instance
+        guard candidate.hasInstanceID else {return}
+        identityTask?.cancel();identityTask=nil
+        if item.instance != instance {
+            item.instance=instance
+            onSessionChange?()
+        }
+        // Session is confirmed live on the server; re-arm future one-shot negotiation.
+        autoNegotiated=false
+    }
     private func syncSessionIdentity() async {
+        defer { identityTask=nil }
         guard item.kind != .plain else {return}
-        // The first PTY output can precede registration in the remote list.
-        for delay in [0,1,3,8] {
-            if delay>0 {try? await Task.sleep(for:.seconds(delay))}
-            guard !ended else {return}
-            guard let list=try? await SSH.inspect(host),!ended,
-                  let live=list.entries.first(where:{$0.id==item.id}),live.hasInstanceID,live.connected else {continue}
-            if item.instance != live.instance {
-                item.instance=live.instance
-                onSessionChange?()
+        // The first PTY output can precede registration in the remote list (or interactive auth).
+        for delay in [0,1,3,8,20,45] {
+            if delay>0 {
+                do {try await Task.sleep(for:.seconds(delay))} catch {return}
             }
-            // Session is confirmed live on the server; re-arm future one-shot negotiation.
-            autoNegotiated=false
+            guard !Task.isCancelled,!ended else {return}
+            guard let list=try? await SSH.inspect(host),!Task.isCancelled,!ended,
+                  let live=list.entries.first(where:{$0.id==item.id}),live.hasInstanceID,live.connected else {continue}
+            adoptSessionIdentity(live.instance)
             return
         }
     }
-    func resizeFont(_ size:Double,style:TerminalLettering?=nil,family:String?=nil,lineHeight newLineHeight:Double?=nil) {
+    func resizeFont(_ size:Double,style:TerminalLettering?=nil,family:String?=nil,lineHeight newLineHeight:Double?=nil,force:Bool=false) {
         let nextStyle=style ?? lettering
         let nextFamily=family ?? fontFamily
         let nextLine=WindowSurface.clampLineHeight(newLineHeight ?? lineHeight)
         let familyChanged = nextFamily != fontFamily
-        let fontChanged = size != fontSize || nextStyle != lettering || familyChanged
+        let fontChanged = force || size != fontSize || nextStyle != lettering || familyChanged
         let lineChanged = abs(nextLine - lineHeight) > 0.001
         guard fontChanged || lineChanged else {return}
         fontSize=size;lettering=nextStyle;fontFamily=nextFamily;lineHeight=nextLine
         if fontChanged {
             terminal.fontSmoothing=nextStyle == .soft
-            if familyChanged {
+            if familyChanged || force {
                 terminal.fallbackFonts=TerminalFont.fallbackFonts(for:nextFamily,size:size)
             }
             terminal.font=TerminalFont.resolve(family:nextFamily,size:size,lettering:nextStyle)
@@ -305,6 +323,13 @@ import os
         files?.dismiss();files=nil
         onSessionChange=nil
         onNeedsNegotiation=nil
+        identityTask?.cancel();identityTask=nil
+        if let uploadTask {
+            uploadTask.cancel()
+            self.uploadTask=nil
+            uploadMeter.finish(success:false)
+            sending=false
+        }
         terminal.setProcessOutputHandler(nil)
         sampling?.cancel();sampling=nil;pendingFinish?.cancel();pendingFinish=nil
         if started && !ended {
@@ -325,19 +350,40 @@ import os
     }
     func upload(_ url:URL) {
         if isLocal {receive(.files([url]));return}
-        guard !sending else {return}
+        let targetHost=host
+        startUpload(pasteboard:.general) { progress in
+            try await SSH.upload(targetHost,file:url,progress:progress)
+        }
+    }
+    func startUpload(pasteboard:NSPasteboard = .general,
+                     perform:@escaping @Sendable (@escaping UploadReceipt.Observer) async throws -> String) {
+        guard !sending,!ended else {return}
         sending=true;info=""
         let progress=uploadMeter.begin()
-        Task {
+        uploadTask?.cancel()
+        uploadTask=Task { [weak self] in
+            defer {
+                if let self {
+                    self.uploadTask=nil
+                    self.sending=false
+                }
+            }
             do {
-                let path=try await SSH.upload(host,file:url,progress:progress)
-                uploadMeter.finish(success:true)
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(path,forType:.string)
-                info=tr("Uploaded. Remote path copied.")
-            } catch { uploadMeter.finish(success:false);info=error.localizedDescription }
-            sending=false
-            if terminal.window?.isKeyWindow==true && !ended {focus()}
+                let path=try await perform(progress)
+                guard let self,!Task.isCancelled,!self.ended else {return}
+                self.uploadMeter.finish(success:true)
+                pasteboard.clearContents()
+                pasteboard.setString(path,forType:.string)
+                self.info=tr("Uploaded. Remote path copied.")
+                if self.terminal.window?.isKeyWindow==true {self.focus()}
+            } catch is CancellationError {
+                self?.uploadMeter.finish(success:false)
+            } catch {
+                guard let self,!self.ended else {return}
+                self.uploadMeter.finish(success:false)
+                self.info=error.localizedDescription
+                if self.terminal.window?.isKeyWindow==true {self.focus()}
+            }
         }
     }
     func chooseFile() {

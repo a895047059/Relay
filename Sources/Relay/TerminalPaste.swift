@@ -13,6 +13,14 @@ enum TerminalClipboard {
         guard let data=board.data(forType:type) else {return nil}
         return .image(data,png:type == .png)
     }
+    static func joinNames(_ names:[String],language:RelayLanguage = LanguageSettings.shared.current)->String {
+        switch language {
+        case .simplified,.traditional,.japanese:
+            return names.joined(separator:"、")
+        default:
+            return names.joined(separator:", ")
+        }
+    }
     // Only used with the explicit “upload local path” shortcut. Ordinary text
     // is never interpreted as permission to read a file from this Mac.
     static func localFiles(_ text:String)->[URL]? {
@@ -96,6 +104,7 @@ final class RelayTerminal:LocalProcessTerminalView {
     func pasteTextOnly() {super.paste(self)}
     override func draggingEntered(_ sender:NSDraggingInfo)->NSDragOperation {
         guard let owner,owner.connected,!owner.sending,!owner.ended,
+              window?.attachedSheet == nil,
               sender.draggingSourceOperationMask.contains(.copy),
               sender.draggingPasteboard.availableType(from:[.fileURL]+TerminalClipboard.imageTypes) != nil else {return []}
         return .copy
@@ -123,13 +132,13 @@ extension Console {
     }
     func receive(_ payload:PastePayload,confirm:Bool=false) {
         guard connected,!ended else {info=tr("Wait for the connection before pasting files.");return}
-        guard !sending else {NSSound.beep();return}
+        guard !sending,terminal.window?.attachedSheet == nil else {NSSound.beep();return}
         if isLocal {insertLocal(payload);return}
         if case let .files(files)=payload,confirm || files.contains(where:{ $0.hasDirectoryPath || (try? $0.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) != false }) {
             guard let w=terminal.window else {return}
             let alert=NSAlert()
             alert.messageText=tr("Upload to “{0}”?", host.name)
-            let summary=files.prefix(3).map(\.lastPathComponent).joined(separator:"、")
+            let summary=TerminalClipboard.joinNames(files.prefix(3).map(\.lastPathComponent))
             alert.informativeText=summary+(files.count>3 ? tr(" ({0} items total)", files.count):"")+tr(". Folders include hidden files.")
             alert.addButton(withTitle:tr("Cancel"))
             alert.addButton(withTitle:tr("Upload"))

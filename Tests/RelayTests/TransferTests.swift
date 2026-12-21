@@ -50,4 +50,104 @@ final class TransferTests:XCTestCase {
         XCTAssertNil(m.pending)
         XCTAssertFalse(m.busy)
     }
+
+    @MainActor func testLocalFilesFailureClearsStaleRows() async throws {
+        let fm=FileManager.default
+        let dir=fm.temporaryDirectory.appendingPathComponent("relay-local-"+UUID().uuidString)
+        try fm.createDirectory(at:dir,withIntermediateDirectories:true)
+        defer {try? fm.removeItem(at:dir)}
+        try Data("hi".utf8).write(to:dir.appendingPathComponent("sample.txt"))
+        let suite="dev.lyq.relay.tests."+UUID().uuidString
+        let store=UserDefaults(suiteName:suite)!
+        defer {store.removePersistentDomain(forName:suite)}
+        let local=LocalFiles(store:store)
+        local.load(dir)
+        for _ in 0..<40 where local.loading || local.rows.isEmpty {
+            try await Task.sleep(nanoseconds:20_000_000)
+        }
+        XCTAssertEqual(local.rows.count,1)
+        XCTAssertTrue(local.error.isEmpty)
+
+        let missing=dir.appendingPathComponent("does-not-exist")
+        local.load(missing)
+        for _ in 0..<40 where local.loading {
+            try await Task.sleep(nanoseconds:20_000_000)
+        }
+        XCTAssertTrue(local.rows.isEmpty)
+        XCTAssertFalse(local.error.isEmpty)
+        XCTAssertFalse(local.more)
+        XCTAssertEqual(local.page,0)
+    }
+
+    func testDirectoryUploadBatchRejectsOversizedFile() throws {
+        let fm=FileManager.default
+        let dir=fm.temporaryDirectory.appendingPathComponent("relay-big-"+UUID().uuidString)
+        try fm.createDirectory(at:dir,withIntermediateDirectories:true)
+        defer {try? fm.removeItem(at:dir)}
+        let sparse=dir.appendingPathComponent("huge.bin")
+        try Data().write(to:sparse)
+        let fh=try FileHandle(forWritingTo:sparse)
+        try fh.truncate(atOffset:UInt64(DirectoryUpload.Batch.maxBytes)+1)
+        try fh.close()
+        XCTAssertThrowsError(try DirectoryUpload.Batch.build([sparse]){true})
+    }
+
+    func testDirectoryUploadReceiverDotDirRenameFallbackAndRollback() throws {
+        let fm=FileManager.default
+        let dest=fm.temporaryDirectory.appendingPathComponent("relay-recv-"+UUID().uuidString).resolvingSymlinksInPath()
+        try fm.createDirectory(at:dest,withIntermediateDirectories:true)
+        defer {try? fm.removeItem(at:dest)}
+        try fm.createDirectory(at:dest.appendingPathComponent("v1.2"),withIntermediateDirectories:false)
+        try Data("orig".utf8).write(to:dest.appendingPathComponent("note.txt"))
+
+        func runReceiver(script:String,stream:Data) throws -> (Int32,Data) {
+            let p=Process(), inp=Pipe(), out=Pipe()
+            p.executableURL=URL(fileURLWithPath:"/usr/bin/python3")
+            p.arguments=["-I","-c",script,Data(dest.path.utf8).base64EncodedString()]
+            p.standardInput=inp; p.standardOutput=out; p.standardError=FileHandle.nullDevice
+            try p.run()
+            try inp.fileHandleForWriting.write(contentsOf:stream)
+            try inp.fileHandleForWriting.close()
+            let data=out.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            return (p.terminationStatus,data)
+        }
+
+        // 1. Directory with dot "v1.2" collides -> "v1.2 (2)"; file "note.txt" collides -> "note (2).txt"
+        var stream=Data()
+        stream.append(Data("{\"path\":\"v1.2\",\"size\":-1}\n".utf8))
+        stream.append(Data("{\"path\":\"v1.2/a.txt\",\"size\":2}\nhi".utf8))
+        stream.append(Data("{\"path\":\"note.txt\",\"size\":3}\nnew".utf8))
+        stream.append(Data("null\n".utf8))
+        let (rc1,out1)=try runReceiver(script:DirectoryUpload.receiver,stream:stream)
+        XCTAssertEqual(rc1,0)
+        let names1=try JSONDecoder().decode([String].self,from:out1)
+        XCTAssertEqual(names1,["v1.2 (2)","note (2).txt"])
+        XCTAssertTrue(fm.fileExists(atPath:dest.appendingPathComponent("v1.2 (2)/a.txt").path))
+        XCTAssertEqual(try Data(contentsOf:dest.appendingPathComponent("note (2).txt")),Data("new".utf8))
+
+        // 2. Forced fallback path (simulating missing renameat2 / ENOSYS)
+        let fallbackScript=DirectoryUpload.receiver.replacingOccurrences(
+            of:"def exclusive(src,name,is_dir):",
+            with:"_renamex=None\n_renameat2=None\ndef exclusive(src,name,is_dir):"
+        )
+        let (rc2,out2)=try runReceiver(script:fallbackScript,stream:stream)
+        XCTAssertEqual(rc2,0)
+        let names2=try JSONDecoder().decode([String].self,from:out2)
+        XCTAssertEqual(names2,["v1.2 (3)","note (3).txt"])
+        XCTAssertEqual(try Data(contentsOf:dest.appendingPathComponent("note (3).txt")),Data("new".utf8))
+
+        // 3. Partial commit rollback when second item fails
+        let failSecond=DirectoryUpload.receiver.replacingOccurrences(
+            of:"for index in range(1,10001):",
+            with:"if name=='fail.txt': raise OSError(errno.EACCES,'denied')\n            for index in range(1,10001):"
+        )
+        var rollbackStream=Data()
+        rollbackStream.append(Data("{\"path\":\"first.txt\",\"size\":2}\nok".utf8))
+        rollbackStream.append(Data("{\"path\":\"fail.txt\",\"size\":2}\nno".utf8))
+        rollbackStream.append(Data("null\n".utf8))
+        let (rc3,_)=try runReceiver(script:failSecond,stream:rollbackStream)
+        XCTAssertNotEqual(rc3,0)
+        XCTAssertFalse(fm.fileExists(atPath:dest.appendingPathComponent("first.txt").path))
+    }
 }

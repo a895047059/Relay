@@ -31,7 +31,9 @@ struct RemotePreview {
         default:return nil
         }
     }
+    static let maxImagePixels = 64_000_000
     static func detect(_ prefix:Data,path:String)->Kind? {
+        if kind(path) == .text {return .text}
         let start=String(decoding:prefix.prefix(4096),as:UTF8.self).lowercased()
             .trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"\u{feff}")))
         if start.hasPrefix("%pdf-") {return .pdf}
@@ -62,6 +64,10 @@ struct RemotePreview {
             let options=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,
                          kCGImageSourceShouldCacheImmediately:true,kCGImageSourceThumbnailMaxPixelSize:3072] as CFDictionary
             guard let src=CGImageSourceCreateWithURL(ref.url as CFURL,nil),
+                  let properties=CGImageSourceCopyPropertiesAtIndex(src,0,nil) as? [CFString:Any],
+                  let width=properties[kCGImagePropertyPixelWidth] as? Int,
+                  let height=properties[kCGImagePropertyPixelHeight] as? Int,
+                  width>0,height>0,width<=maxImagePixels/height,
                   let image=CGImageSourceCreateThumbnailAtIndex(src,0,options) else {throw failure}
             body = .image(image)
         case .text:

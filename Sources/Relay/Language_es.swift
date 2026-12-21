@@ -80,6 +80,7 @@ extension RelayLanguage {
         "Session name": "Nombre de la sesión",
         "A session with this name already exists. Open it from the list.": "Ya existe una sesión con este nombre. Ábrelo de la lista.",
         "Use 1–64 bytes of letters, numbers, underscores or hyphens. Start with a letter or number.": "Utilice entre 1 y 64 bytes de letras, números, guiones bajos o guiones. Comience con una letra o un número.",
+        "tmux session names cannot contain periods (.).": "Los nombres de sesión de tmux no pueden contener puntos (.).",
         "Session type": "Tipo de sesión",
         "Start Codex directly": "Inicie Codex directamente",
         "Requires Codex on the server. Quitting Codex ends this session.": "Requiere Codex en el servidor. Al salir de Codex finaliza esta sesión.",

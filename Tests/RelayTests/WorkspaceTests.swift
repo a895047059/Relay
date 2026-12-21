@@ -56,4 +56,172 @@ final class WorkspaceTests:XCTestCase {
             XCTAssertGreaterThan((max(a,b)+0.05)/(min(a,b)+0.05),10)
         }
     }
+
+    @MainActor func testAppearancePropertiesRejectNaNAndInfinity() throws {
+        let suite=UUID().uuidString
+        let store=try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer {store.removePersistentDomain(forName:suite)}
+        let m=Workspace(store:store)
+        for bad in [Double.nan, .infinity, -.infinity, 0.0, 2.5] {
+            m.backgroundOpacity=bad
+            XCTAssertTrue(m.backgroundOpacity.isFinite)
+            XCTAssertTrue((WindowSurface.minOpacity...WindowSurface.maxOpacity).contains(m.backgroundOpacity))
+            _ = Int((m.backgroundOpacity * 100).rounded())
+
+            m.lineHeight=bad
+            XCTAssertTrue(m.lineHeight.isFinite)
+            XCTAssertTrue((WindowSurface.minLineHeight...WindowSurface.maxLineHeight).contains(m.lineHeight))
+
+            m.fontSize=bad
+            XCTAssertTrue(m.fontSize.isFinite)
+            XCTAssertTrue((10.0...26.0).contains(m.fontSize))
+        }
+    }
+
+    @MainActor func testDeleteLastServerThenCloseOrBackClearsActive() throws {
+        let suite=UUID().uuidString
+        let store=try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer {store.removePersistentDomain(forName:suite)}
+        let m=Workspace(store:store)
+        let custom=Host(id:"solo-custom",name:"Solo",group:"我的服务器",address:"192.0.2.9",user:"dev",port:"22",custom:true)
+        let session=RemoteSession(kind:.tmux,name:"work",instance:"1-2-$0")
+
+        // Force single custom host list without ~/.ssh/config interference.
+        m.hosts=[custom];m.selected=custom
+        m.open(custom,session)
+        let first=try XCTUnwrap(m.active)
+        m.hosts=[];m.selected=nil
+        m.back()
+        XCTAssertNil(m.active)
+        XCTAssertTrue(m.sidebar)
+
+        m.activate(first)
+        m.selected=nil
+        m.close(first,force:true)
+        XCTAssertNil(m.active)
+        XCTAssertTrue(m.sidebar)
+        XCTAssertTrue(m.consoles.isEmpty)
+    }
+
+    @MainActor func testOpenReplacingEndedConsoleStopsStaleConsole() throws {
+        let suite=UUID().uuidString
+        let store=try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer {store.removePersistentDomain(forName:suite)}
+        let m=Workspace(store:store)
+        let h=Host(id:"stale",name:"Stale",group:"SSH",address:"192.0.2.8")
+        let entry=RemoteSession(kind:.zmx,name:"work",instance:"10-20")
+        m.hosts=[h];m.selected=h
+        m.open(h,entry)
+        let stale=try XCTUnwrap(m.active)
+        stale.pendingFinish=DispatchWorkItem {}
+        stale.ended=true
+        m.active=nil
+
+        m.open(h,entry)
+        let fresh=try XCTUnwrap(m.active)
+        XCTAssertFalse(fresh === stale)
+        XCTAssertNil(stale.onSessionChange)
+        XCTAssertNil(stale.onNeedsNegotiation)
+        XCTAssertNil(stale.pendingFinish)
+        fresh.stop()
+    }
+
+    @MainActor func testConsoleUploadCancelledOnStopDoesNotOverwritePasteboard() async throws {
+        let h=Host(id:"up",name:"Upload",group:"SSH",address:"192.0.2.10")
+        let c=Console(host:h,item:RemoteSession(kind:.zmx,name:"work",instance:"1-2"),create:false)
+        let board=NSPasteboard(name:.init("dev.lyq.relay.test."+UUID().uuidString))
+        board.clearContents()
+        board.setString("original-clipboard",forType:.string)
+
+        let started=expectation(description:"upload started")
+        c.startUpload(pasteboard:board) { _ in
+            started.fulfill()
+            try await Task.sleep(for:.milliseconds(200))
+            return "/tmp/should-not-be-copied.txt"
+        }
+        await fulfillment(of:[started],timeout:1.0)
+        XCTAssertTrue(c.sending)
+        c.stop()
+        XCTAssertFalse(c.sending)
+        try await Task.sleep(for:.milliseconds(260))
+        XCTAssertEqual(board.string(forType:.string),"original-clipboard")
+        XCTAssertEqual(c.info,"")
+    }
+
+    @MainActor func testWindowShortcutGuardBlocksSheetsAndFileWindow() {
+        let h=Host(id:"fw",name:"Files",group:"SSH")
+        let fw=FileWindow(host:h,session:RemoteSession(kind:.plain,name:"SSH"))
+        let fileWin=NSWindow(contentRect:NSRect(x:0,y:0,width:400,height:300),styleMask:[.titled],backing:.buffered,defer:false)
+        fileWin.delegate=fw
+        let mainWin=NSWindow(contentRect:NSRect(x:0,y:0,width:800,height:600),styleMask:[.titled],backing:.buffered,defer:false)
+
+        XCTAssertTrue(WindowShortcutGuard.isFileWindow(fileWin))
+        XCTAssertFalse(WindowShortcutGuard.isFileWindow(mainWin))
+        XCTAssertFalse(WindowShortcutGuard.allowsMainWindowCommand(sheet:nil,keyWindow:fileWin))
+        XCTAssertFalse(WindowShortcutGuard.allowsMainWindowCommand(sheet:.create,keyWindow:mainWin))
+        XCTAssertFalse(WindowShortcutGuard.allowsMainWindowCommand(sheet:.prefs,keyWindow:nil))
+        XCTAssertTrue(WindowShortcutGuard.allowsMainWindowCommand(sheet:nil,keyWindow:mainWin))
+        XCTAssertTrue(WindowShortcutGuard.allowsMainWindowCommand(sheet:nil,keyWindow:nil))
+    }
+
+    @MainActor func testRegisteredFontsChangedReappliesConsoleTypography() throws {
+        let suite=UUID().uuidString
+        let store=try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer {store.removePersistentDomain(forName:suite)}
+        let m=Workspace(store:store)
+        let h=Host(id:"font",name:"Font",group:"SSH")
+        m.hosts=[h];m.selected=h
+        m.open(h,RemoteSession(kind:.plain,name:"SSH"))
+        let c=try XCTUnwrap(m.active)
+        defer { c.stop() }
+        c.terminal.font=NSFont.systemFont(ofSize:24)
+        m.handleRegisteredFontsChanged()
+        let expected=TerminalFont.resolve(family:m.fontFamily,size:m.fontSize,lettering:m.lettering)
+        XCTAssertEqual(c.terminal.font.fontName,expected.fontName)
+        XCTAssertEqual(c.terminal.font.pointSize,expected.pointSize,accuracy:0.1)
+    }
+
+    func testPreviewConnectionHandlesBrokenPipeStopAndSigkillEscalation() async throws {
+        // 1. Immediate-exit process: writing "read\n" must throw an error instead of crashing via SIGPIPE.
+        let dead=PreviewConnection(executable:"/bin/sh",arguments:["-c","exit 0"],keys:["tmux:a"])
+        try dead.start()
+        try await Task.sleep(for:.milliseconds(50))
+        do {
+            _ = try await dead.frame(timeoutSeconds:1.0)
+            XCTFail("Expected frame() to fail when subprocess already exited")
+        } catch {
+            // Expected error without SIGPIPE crash.
+        }
+        dead.stop()
+
+        // 2. Process ignoring SIGTERM: stop() must immediately unblock frame() and escalate to SIGKILL.
+        let stubborn=PreviewConnection(executable:"/bin/sh",arguments:["-c","trap '' TERM; sleep 30"],keys:["tmux:a"])
+        try stubborn.start()
+        let frameTask=Task { try await stubborn.frame(timeoutSeconds:5.0) }
+        try await Task.sleep(for:.milliseconds(60))
+        let stopAt=ContinuousClock.now
+        stubborn.stop()
+        do {
+            _ = try await frameTask.value
+            XCTFail("Expected frame() to throw on stop()")
+        } catch {
+            let elapsed=ContinuousClock.now - stopAt
+            XCTAssertLessThan(elapsed,.milliseconds(400),"stop() must immediately unblock frame() without hanging")
+        }
+        // Allow 0.5s SIGKILL escalation + reap.
+        try await Task.sleep(for:.milliseconds(800))
+        XCTAssertFalse(stubborn.isRunning,"SIGTERM-ignoring child must be terminated by SIGKILL escalation")
+
+        // 3. Valid framed response decodes properly and stops cleanly.
+        let payload=Data("hello preview\n".utf8).base64EncodedString()
+        let ok=PreviewConnection(
+            executable:"/bin/sh",
+            arguments:["-c","while IFS= read -r _; do printf 'RELAY_0:\(payload)\\nRELAY_END\\n'; done"],
+            keys:["ZMX:work"]
+        )
+        try ok.start()
+        let result=try await ok.frame(timeoutSeconds:2.0)
+        XCTAssertEqual(result["ZMX:work"]?.lines,["hello preview"])
+        ok.stop()
+    }
 }

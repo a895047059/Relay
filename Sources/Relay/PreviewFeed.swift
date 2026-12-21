@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import Observation
 
 struct ScreenPreview:Equatable {
@@ -78,25 +79,47 @@ struct PreviewDecoder {
 
 // Only one outstanding frame per server. The remote process blocks on stdin between frames.
 final class PreviewConnection: @unchecked Sendable {
-    private let task=Process()
+    private final class Watch: @unchecked Sendable {
+        let lock=NSLock()
+        let task=Process()
+        var started=false
+        var stopped=false
+        var exited=false
+        var childPid:pid_t=0
+    }
+    private let watch=Watch()
     private let input=Pipe()
     private let output=Pipe()
-    private let lock=NSLock()
-    private var stopped=false
+    private let wake=Pipe()
     private let keys:[String]
     private let reader=DispatchQueue(label:"Relay.preview.read",qos:.utility)
     private var decoder=PreviewDecoder() // Accessed only on reader, bounded by one page.
-    init(_ key:FeedKey) {
-        keys=key.items.map(\.id)
-        task.executableURL=URL(fileURLWithPath:"/usr/bin/ssh")
-        task.arguments=key.host.batchOptions+SSH.options+key.host.arguments+[Self.script(key.items)]
+    var isRunning:Bool { watch.lock.withLock { watch.started && !watch.exited && watch.task.isRunning } }
+
+    convenience init(_ key:FeedKey) {
         var env=ProcessInfo.processInfo.environment
         LoginStore.configure(key.host,environment:&env,interactive:false)
-        task.environment=env
-        task.standardInput=input
-        task.standardOutput=output
-        task.standardError=FileHandle.nullDevice
+        self.init(
+            executable:"/usr/bin/ssh",
+            arguments:key.host.batchOptions+SSH.options+key.host.arguments+[Self.script(key.items)],
+            environment:env,
+            keys:key.items.map(\.id)
+        )
     }
+
+    init(executable:String,arguments:[String],environment:[String:String]?=nil,keys:[String]) {
+        self.keys=keys
+        watch.task.executableURL=URL(fileURLWithPath:executable)
+        watch.task.arguments=arguments
+        if let environment {watch.task.environment=environment}
+        watch.task.standardInput=input
+        watch.task.standardOutput=output
+        watch.task.standardError=FileHandle.nullDevice
+        _=fcntl(input.fileHandleForWriting.fileDescriptor,F_SETNOSIGPIPE,1)
+    }
+
+    deinit { stop() }
+
     static func script(_ entries:[RemoteSession]) -> String {
         var rows=[String]()
         for (i,entry) in entries.enumerated() where RemoteSession.validName(entry.name) && entry.kind != .plain {
@@ -109,32 +132,86 @@ final class PreviewConnection: @unchecked Sendable {
         return SSH.environment+"while IFS= read -r tick; do\n"+rows.joined(separator:"\n")+"\nprintf 'RELAY_END\\n' || exit; done"
     }
     func start() throws {
-        lock.lock();defer{lock.unlock()}
-        guard !stopped else {throw CancellationError()}
-        try task.run()
+        watch.lock.lock();defer{watch.lock.unlock()}
+        guard !watch.stopped,!watch.started else {throw CancellationError()}
+        let w=watch
+        watch.task.terminationHandler={ _ in
+            w.lock.withLock { w.exited=true }
+        }
+        try watch.task.run()
+        watch.started=true
+        watch.childPid=watch.task.processIdentifier
     }
     func stop() {
-        lock.lock();defer{lock.unlock()}
-        guard !stopped else {return}
-        stopped=true
-        if task.isRunning {task.terminate()}
-        try? input.fileHandleForWriting.close()
+        let w=watch
+        let escalatePid:pid_t? = w.lock.withLock {
+            guard !w.stopped else {return nil}
+            w.stopped=true
+            try? input.fileHandleForWriting.close()
+            try? wake.fileHandleForWriting.close()
+            guard w.started,!w.exited,w.task.isRunning else {return nil}
+            let pid=w.childPid
+            w.task.terminate()
+            return pid > 1 ? pid : nil
+        }
+        if let pid=escalatePid {
+            DispatchQueue.global(qos:.utility).asyncAfter(deadline:.now()+0.5) {
+                w.lock.withLock {
+                    if !w.exited && w.task.isRunning && w.task.processIdentifier == pid {
+                        _ = Darwin.kill(pid,SIGKILL)
+                    }
+                }
+            }
+        }
     }
-    func frame() async throws -> [String:ScreenPreview] {
+    func frame(timeoutSeconds:Double=18) async throws -> [String:ScreenPreview] {
         try await withCheckedThrowingContinuation { continuation in
             reader.async { [self] in
-                let timeout=DispatchWorkItem { [weak self] in self?.stop() }
-                DispatchQueue.global().asyncAfter(deadline:.now()+18,execute:timeout)
-                defer{timeout.cancel()}
                 do {
-                    try input.fileHandleForWriting.write(contentsOf:Data("read\n".utf8))
+                    try watch.lock.withLock {
+                        guard !watch.stopped else { throw CancellationError() }
+                        try input.fileHandleForWriting.write(contentsOf:Data("read\n".utf8))
+                    }
                     var bytes=Data()
                     let marker=Data("RELAY_END\n".utf8)
+                    let outFd=output.fileHandleForReading.fileDescriptor
+                    let wakeFd=wake.fileHandleForReading.fileDescriptor
+                    let deadline=ContinuousClock.now + .milliseconds(Int64(max(0.05,timeoutSeconds)*1000))
+                    var buffer=[UInt8](repeating:0,count:16384)
                     while true {
-                        let block=output.fileHandleForReading.availableData
-                        guard !block.isEmpty, bytes.count<4_200_000 else { throw RemoteFailure(tr("Preview connection closed")) }
-                        bytes.append(block)
-                        if bytes.suffix(marker.count).elementsEqual(marker) { break }
+                        let remaining=deadline - ContinuousClock.now
+                        let remainingMs=Int64(remaining.components.seconds)*1000 + Int64(remaining.components.attoseconds/1_000_000_000_000_000)
+                        if remainingMs<=0 {
+                            stop()
+                            throw RemoteFailure(tr("Preview connection closed"))
+                        }
+                        var fds=[
+                            pollfd(fd:outFd,events:Int16(POLLIN),revents:0),
+                            pollfd(fd:wakeFd,events:Int16(POLLIN),revents:0),
+                        ]
+                        let ready=Darwin.poll(&fds,2,Int32(min(Int64(Int32.max),max(1,remainingMs))))
+                        if ready<0 {
+                            if errno == EINTR {continue}
+                            throw RemoteFailure(tr("Preview connection closed"))
+                        }
+                        if ready==0 {
+                            stop()
+                            throw RemoteFailure(tr("Preview connection closed"))
+                        }
+                        if fds[1].revents != 0 {
+                            throw CancellationError()
+                        }
+                        if fds[0].revents & Int16(POLLIN | POLLHUP | POLLERR | POLLNVAL) != 0 {
+                            let count=Darwin.read(outFd,&buffer,buffer.count)
+                            if count<0 {
+                                if errno == EINTR {continue}
+                                throw RemoteFailure(tr("Preview connection closed"))
+                            }
+                            if count==0 { throw RemoteFailure(tr("Preview connection closed")) }
+                            guard bytes.count+count<=4_200_000 else { throw RemoteFailure(tr("Preview connection closed")) }
+                            bytes.append(contentsOf:buffer[..<count])
+                            if bytes.suffix(marker.count).elementsEqual(marker) { break }
+                        }
                     }
                     var dict=[String:ScreenPreview]()
                     for row in String(decoding:bytes,as:UTF8.self).split(separator:"\n") where row.hasPrefix("RELAY_") {
@@ -175,6 +252,7 @@ final class PreviewConnection: @unchecked Sendable {
     private(set) var offline=false
     private(set) var updated:Date?
     @ObservationIgnored private var generation=UUID()
+    @ObservationIgnored private var activeConnection:PreviewConnection?
 
     func slot(_ entry:RemoteSession,on host:Host)->PreviewSlot? {
         guard self.host==host,let slot=slots[entry.id],slot.instance==entry.instance else {return nil}
@@ -199,13 +277,24 @@ final class PreviewConnection: @unchecked Sendable {
         updated=date
     }
 
+    func stop() {
+        generation=UUID()
+        activeConnection?.stop()
+        activeConnection=nil
+    }
+
     func run(_ key:FeedKey) async {
         guard !Task.isCancelled else {return}
         let current=UUID();generation=current
+        activeConnection?.stop();activeConnection=nil
         prepare(key)
         guard !key.items.isEmpty else {return}
         let connection=PreviewConnection(key)
-        defer {connection.stop()}
+        activeConnection=connection
+        defer {
+            connection.stop()
+            if activeConnection === connection { activeConnection=nil }
+        }
         do {
             try await withTaskCancellationHandler(operation:{
                 try await Task.detached(priority:.utility){try connection.start()}.value

@@ -80,6 +80,7 @@ extension RelayLanguage {
         "Session name": "工作階段名稱",
         "A session with this name already exists. Open it from the list.": "已有同名工作階段，請從列表中打開。",
         "Use 1–64 bytes of letters, numbers, underscores or hyphens. Start with a letter or number.": "使用 1–64 字節的中英文、數字、下划線或短橫線，以文字或數字開頭。",
+        "tmux session names cannot contain periods (.).": "tmux 工作階段名稱不能包含英文句點（.）。",
         "Session type": "保活方式",
         "Start Codex directly": "直接啓動 Codex",
         "Requires Codex on the server. Quitting Codex ends this session.": "需要伺服器已安裝 Codex。退出 Codex 時，這個工作階段會結束。",

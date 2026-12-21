@@ -8,7 +8,84 @@ struct StaticDocument: NSViewRepresentable {
     let data:Data
     let svg:Bool
     let loaded:()->Void
-    @MainActor final class Policy:NSObject,WKNavigationDelegate {
+    static let contentSecurityPolicy = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; media-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; form-action 'none'; base-uri 'none'; connect-src 'none'; script-src 'none'"
+    static let contentRuleListID = "RelayStaticPreview2"
+    static let contentRuleListJSON:String = {
+        let allowed=["png","jpeg","jpg","gif","webp","bmp","avif","heic","heif","ico","x-icon"]
+        let rules=[#"{"trigger":{"url-filter":".*"},"action":{"type":"block"}}"#] +
+            allowed.map { #"{"trigger":{"url-filter":"^data:image/\#($0);"},"action":{"type":"ignore-previous-rules"}}"# }
+        return "[" + rules.joined(separator:",") + "]"
+    }()
+
+    @MainActor private enum RuleCache {
+        private static let storeURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RelayStaticPreviewRules-\(StaticDocument.contentRuleListID)",isDirectory:true)
+        private static var cached:WKContentRuleList?
+        private static var loading=false
+        private static var waiters=[(WKContentRuleList?)->Void]()
+
+        static func load(_ completion:@escaping (WKContentRuleList?)->Void) {
+            if let cached {completion(cached);return}
+            waiters.append(completion)
+            guard !loading else {return}
+            loading=true
+            guard let store=WKContentRuleListStore(url:storeURL) ?? WKContentRuleListStore.default() else {
+                finish(nil);return
+            }
+            store.lookUpContentRuleList(forIdentifier:StaticDocument.contentRuleListID) { list,_ in
+                if let list {finish(list);return}
+                store.compileContentRuleList(forIdentifier:StaticDocument.contentRuleListID,
+                                             encodedContentRuleList:StaticDocument.contentRuleListJSON) { compiled,_ in
+                    finish(compiled)
+                }
+            }
+        }
+        private static func finish(_ list:WKContentRuleList?) {
+            cached=list
+            loading=false
+            let callbacks=waiters
+            waiters.removeAll(keepingCapacity:false)
+            for cb in callbacks {cb(list)}
+        }
+    }
+
+    static func hardenedHTML(_ raw:Data) -> Data {
+        let meta="<meta http-equiv=\"Content-Security-Policy\" content=\"\(contentSecurityPolicy)\">"
+        let text=String(decoding:raw,as:UTF8.self)
+        var index=text.startIndex
+        if text[index...].hasPrefix("\u{feff}") {index=text.index(after:index)}
+        func skipIgnorable(_ i:inout String.Index) {
+            while i<text.endIndex {
+                let slice=text[i...]
+                if let first=slice.first,first.isWhitespace {
+                    i=text.index(after:i)
+                } else if slice.hasPrefix("<!--"),let end=slice.range(of:"-->") {
+                    i=end.upperBound
+                } else {break}
+            }
+        }
+        skipIgnorable(&index)
+        if text[index...].lowercased().hasPrefix("<!doctype"),let close=text[index...].firstIndex(of:">") {
+            index=text.index(after:close)
+            skipIgnorable(&index)
+        }
+        if text[index...].lowercased().hasPrefix("<html") {
+            let afterTag=text.index(index,offsetBy:5,limitedBy:text.endIndex) ?? text.endIndex
+            if afterTag==text.endIndex || text[afterTag].isWhitespace || text[afterTag]==">" {
+                if let close=text[index...].firstIndex(of:">") {
+                    index=text.index(after:close)
+                }
+            }
+        }
+        var out=String()
+        out.reserveCapacity(text.count+meta.count)
+        out.append(contentsOf:text[..<index])
+        out.append(meta)
+        out.append(contentsOf:text[index...])
+        return Data(out.utf8)
+    }
+
+    @MainActor final class Policy:NSObject,WKNavigationDelegate,WKUIDelegate {
         var finish:(()->Void)?
         func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) {finish?()}
         func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error) {finish?()}
@@ -18,28 +95,39 @@ struct StaticDocument: NSViewRepresentable {
             decisionHandler(action.targetFrame?.isMainFrame==true && action.request.url?.absoluteString=="about:blank" &&
                             action.navigationType == .other ? .allow:.cancel)
         }
+        func webView(_ webView:WKWebView,createWebViewWith configuration:WKWebViewConfiguration,
+                     for navigationAction:WKNavigationAction,windowFeatures:WKWindowFeatures)->WKWebView? {
+            nil
+        }
     }
-    func makeCoordinator()->Policy {let p=Policy();p.finish=loaded;return p}
-    func makeNSView(context:Context)->WKWebView {
+    @MainActor static func makeWebView(coordinator:Policy)->WKWebView {
         let config=WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.defaultWebpagePreferences.allowsContentJavaScript=false
         config.preferences.javaScriptCanOpenWindowsAutomatically=false
         config.mediaTypesRequiringUserActionForPlayback = .all
         let view=WKWebView(frame:.zero,configuration:config)
-        view.navigationDelegate=context.coordinator
-        let rules = #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}},{"trigger":{"url-filter":"^data:image/"},"action":{"type":"ignore-previous-rules"}}]"#
-        WKContentRuleListStore.default().compileContentRuleList(forIdentifier:"RelayStaticPreview1",encodedContentRuleList:rules) { [weak view] list,_ in
+        view.allowsLinkPreview=false
+        view.navigationDelegate=coordinator
+        view.uiDelegate=coordinator
+        return view
+    }
+    func makeCoordinator()->Policy {let p=Policy();p.finish=loaded;return p}
+    func makeNSView(context:Context)->WKWebView {
+        let view=Self.makeWebView(coordinator:context.coordinator)
+        let payload=svg ? data : Self.hardenedHTML(data)
+        let mime=svg ? "image/svg+xml":"text/html"
+        RuleCache.load { [weak view] list in
             guard let view,view.navigationDelegate != nil else {return}
             guard let list else {view.loadHTMLString(tr("Safe preview unavailable. Download to view."),baseURL:nil);return}
             view.configuration.userContentController.add(list)
-            view.load(data,mimeType:svg ? "image/svg+xml":"text/html",characterEncodingName:"utf-8",baseURL:URL(string:"about:blank")!)
+            view.load(payload,mimeType:mime,characterEncodingName:"utf-8",baseURL:URL(string:"about:blank")!)
         }
         return view
     }
     func updateNSView(_ nsView:WKWebView,context:Context) {}
     static func dismantleNSView(_ nsView:WKWebView,coordinator:Policy) {
-        nsView.stopLoading();nsView.navigationDelegate=nil
+        nsView.stopLoading();nsView.navigationDelegate=nil;nsView.uiDelegate=nil
     }
 }
 

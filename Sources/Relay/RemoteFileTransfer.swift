@@ -23,6 +23,7 @@ enum FileResult {
 private struct FileHeader: Decodable {
     var size:Int64?
     var zip:Bool?
+    var name:String?
     var error:String?
     var path:String?
     var file:String?
@@ -60,9 +61,19 @@ final class RemoteFileTransfer: @unchecked Sendable {
         return task
     }
 
+    static let maxZipBytes:Int64 = 1024*1024*1024 + 64*1024*1024
     static func safeName(_ name:String) -> Bool {
-        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains(":") &&
-        !name.unicodeScalars.contains {CharacterSet.controlCharacters.contains($0) || (0x202a...0x202e).contains($0.value)}
+        !name.isEmpty && name.utf8.count<=240 && name != "." && name != ".." && !name.contains("/") && !name.contains(":") &&
+        !name.unicodeScalars.contains { scalar in
+            let v=scalar.value
+            return CharacterSet.controlCharacters.contains(scalar) ||
+                (0x202a...0x202e).contains(v) || (0x2066...0x2069).contains(v) ||
+                v==0x200e || v==0x200f || v==0x061c
+        }
+    }
+    static func resolvedDownloadName(headerName:String?,queryPath:String,isZip:Bool) -> String {
+        let base=(headerName?.isEmpty == false ? headerName! : (queryPath as NSString).lastPathComponent)
+        return base + (isZip ? ".zip" : "")
     }
     static func finish(_ file:URL, in directory:URL, name:String) throws -> URL {
         guard safeName(name) else {throw RemoteFailure(tr("This filename cannot be saved on this Mac."))}
@@ -190,6 +201,7 @@ final class RemoteFileTransfer: @unchecked Sendable {
         var ready=false
         defer {if !ready,let lease {try? fm.removeItem(at:lease.url)}}
         var head=Data(), header:FileHeader?, listing:RemoteListing?
+        var downloadName:String?
         var total:Int64=0, nextUpdate=0.0
         while let chunk=try input.read(upToCount:262144),!chunk.isEmpty {
             let now=ProcessInfo.processInfo.systemUptime
@@ -225,13 +237,19 @@ final class RemoteFileTransfer: @unchecked Sendable {
                         guard let size=h.size,size<=33554432,h.version != nil else {throw failed}
                         lease=try PreviewCache.create(path:query.path)
                     } else {
+                        let candidate=Self.resolvedDownloadName(headerName:h.name,queryPath:query.path,isZip:h.zip==true)
+                        if promised==nil {
+                            guard Self.safeName(candidate) else {throw RemoteFailure(tr("This filename cannot be saved on this Mac."))}
+                        }
+                        downloadName=candidate
                         (scratch,output)=try createOutput(destination)
                     }
                 }
             }
             guard !part.isEmpty else {continue}
             total+=Int64(part.count)
-            guard listing==nil,header?.file==nil,total <= (header?.size ?? Int64.max) else {throw failed}
+            let cap=header?.size ?? (header?.zip==true ? Self.maxZipBytes : Int64.max)
+            guard listing==nil,header?.file==nil,total <= cap else {throw failed}
             if let output {try output.write(contentsOf:part)}
             else if let lease,total<=33554432 {try lease.handle.write(contentsOf:part)}
             else {throw failed}
@@ -242,7 +260,7 @@ final class RemoteFileTransfer: @unchecked Sendable {
         if let path=header.file,path.hasPrefix("/") {return .file(path)}
         if let listing {return .listing(listing)}
         if let scratch,let output {
-            let name=(query.path as NSString).lastPathComponent+(header.zip==true ? ".zip":"")
+            let name=downloadName ?? Self.resolvedDownloadName(headerName:header.name,queryPath:query.path,isZip:header.zip==true)
             return try commit(output,scratch,name:name)
         }
         if header.reuse != nil,let known,known.valid() {

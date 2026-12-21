@@ -1,14 +1,25 @@
 from pathlib import Path
-import hashlib, subprocess as sp, shutil, re
+import hashlib, os, subprocess as sp, shutil, re, tempfile
 base=Path(__file__).resolve().parents[1]
 folder=base/'.build/downloads'
 folder.mkdir(exist_ok=True,parents=True)
 def get(url,name,digest):
     dest=folder/name
-    if not dest.exists():
-        sp.run(['curl','-fLSs','--max-time','100',url,'-o',str(dest)],check=True)
-    if hashlib.sha256(dest.read_bytes()).hexdigest()!=digest:
-        raise SystemExit('checksum mismatch: '+name)
+    if dest.exists():
+        if hashlib.sha256(dest.read_bytes()).hexdigest()==digest:
+            return dest
+        dest.unlink()
+    fd,tmp_name=tempfile.mkstemp(prefix=name+'.',suffix='.tmp',dir=str(folder))
+    os.close(fd)
+    tmp=Path(tmp_name)
+    try:
+        sp.run(['curl','-fLSs','--max-time','100',url,'-o',str(tmp)],check=True)
+        if hashlib.sha256(tmp.read_bytes()).hexdigest()!=digest:
+            raise SystemExit('checksum mismatch: '+name)
+        os.replace(tmp,dest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return dest
 sparkle=get("https://github.com/sparkle-project/Sparkle/releases/download/2.11.0/Sparkle-for-Swift-Package-Manager.zip","Sparkle-2.11.0.zip","f5328479d1cc4474e22ee872b4bba05f1db736490aedf9edfa50cf07f98a6c15")
 sparkle_dir=base/".build/Sparkle"
