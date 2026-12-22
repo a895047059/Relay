@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relay Privacy Policy / 隐私政策</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; max-width: 720px; margin: 40px auto; padding: 0 20px; line-height: 1.65; }
+  h1, h2 { line-height: 1.3; }
+  .card { border: 1px solid rgba(128,128,128,.25); border-radius: 14px; padding: 18px 22px; margin: 20px 0; }
+  .muted { opacity: 0.72; font-size: 0.92rem; }
+</style>
+</head>
+<body>
+  <h1>Relay Privacy Policy</h1>
+  <p class="muted">Effective Date: December 22, 2026</p>
+  <div class="card">
+    <h2>1. Zero Data Collection</h2>
+    <p>Relay does not collect, sell, share, or transmit any personal data, analytics, crash telemetry, server addresses, terminal output, or files to the developer or any third party.</p>
+    <h2>2. Local-Only Storage &amp; Keychain Security</h2>
+    <p>Server profiles, known host key fingerprints, and app preferences are stored locally on your device. SSH passwords and private keys are stored exclusively in the Apple iOS Keychain using <code>kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly</code> and are never synced to third-party servers.</p>
+    <h2>3. Direct Network Connections</h2>
+    <p>Relay communicates directly only with the SSH servers that you explicitly configure and connect to.</p>
+    <h2>4. Permissions</h2>
+    <ul>
+      <li><strong>Local Network</strong>: Used only to reach SSH servers on your local network.</li>
+      <li><strong>Face ID / Touch ID</strong>: Optionally protects saved credentials in Keychain.</li>
+      <li><strong>Photos</strong>: Used only when you explicitly choose a photo to upload or save a previewed image.</li>
+    </ul>
+    <h2>5. Contact</h2>
+    <p>Questions about privacy? Visit <a href="https://github.com/a895047059/Relay/issues">Relay GitHub Issues</a>.</p>
+  </div>
+  <hr>
+  <h1>Relay 隐私政策（简体中文）</h1>
+  <div class="card">
+    <p>Relay 不收集、不上传、不共享任何个人数据、统计遥测、服务器地址、终端内容或文件内容。您的主机配置、主机指纹与偏好设置均保存在本机；SSH 密码与私钥仅存储于系统 iOS 钥匙串（<code>AfterFirstUnlockThisDeviceOnly</code>），可选开启 Face ID / Touch ID 保护。应用仅与您主动添加并连接的 SSH 服务器建立直连。</p>
+  </div>
+</body>
+</html>

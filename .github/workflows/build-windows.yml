@@ -1,0 +1,139 @@
+name: Build Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "Apps/CrossPlatform/**"
+      - "Shared/Protocol/**"
+      - ".github/workflows/build-windows.yml"
+
+jobs:
+  build-windows:
+    name: Windows x64 Release
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract app version
+        id: version
+        run: |
+          $pubspec = Get-Content -Path "Apps/CrossPlatform/pubspec.yaml" -Raw
+          if ($pubspec -match '(?m)^version:\s*([0-9]+\.[0-9]+\.[0-9]+)') {
+            $ver = $Matches[1]
+          } else {
+            $ver = "1.8.7"
+          }
+          "app_version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Detected Relay version: $ver"
+
+      - name: Setup Flutter 3.38.5
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.38.5"
+          channel: "stable"
+          cache: true
+
+      - name: Verify Flutter & enable Windows desktop
+        run: |
+          flutter config --enable-windows-desktop --no-analytics
+          flutter --version
+
+      - name: Install dependencies
+        working-directory: Apps/CrossPlatform
+        run: flutter pub get
+
+      - name: Analyze & run tests (including 146 golden protocol vectors)
+        working-directory: Apps/CrossPlatform
+        run: |
+          flutter analyze
+          flutter test -r expanded
+
+      - name: Build Windows Release
+        working-directory: Apps/CrossPlatform
+        run: flutter build windows --release
+
+      - name: Package portable ZIP and Inno Setup installer
+        run: |
+          $ver = "${{ steps.version.outputs.app_version }}"
+          $releaseDir = "Apps/CrossPlatform/build/windows/x64/runner/Release"
+          if (-not (Test-Path $releaseDir)) {
+            $releaseDir = "Apps/CrossPlatform/build/windows/runner/Release"
+          }
+          $exe = Get-ChildItem -Path $releaseDir -Filter "*.exe" | Select-Object -First 1
+          if (-not $exe) {
+            throw "No release executable found in $releaseDir"
+          }
+          Write-Host "Release executable: $($exe.FullName)"
+
+          $outDir = Join-Path (Get-Location) "release-artifacts"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $zipName = "Relay-$ver-windows-x64.zip"
+          $zipPath = Join-Path $outDir $zipName
+          Compress-Archive -Path (Join-Path $releaseDir "*") -DestinationPath $zipPath -CompressionLevel Optimal
+          $zipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
+          "$zipHash  $zipName" | Set-Content -Path "$zipPath.sha256" -Encoding ASCII
+
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if ($iscc) {
+            $absReleaseDir = (Resolve-Path $releaseDir).Path
+            $issPath = Join-Path $outDir "relay-setup.iss"
+            $setupBase = "Relay-$ver-windows-x64-setup"
+            $issLines = @(
+              "[Setup]",
+              "AppName=Relay",
+              "AppVersion=$ver",
+              "AppPublisher=Relay",
+              "DefaultDirName={autopf}\Relay",
+              "DefaultGroupName=Relay",
+              "OutputDir=$outDir",
+              "OutputBaseFilename=$setupBase",
+              "Compression=lzma2",
+              "SolidCompression=yes",
+              "ArchitecturesInstallIn64BitMode=x64compatible",
+              "PrivilegesRequired=lowest",
+              "",
+              "[Files]",
+              "Source: `"$absReleaseDir\*`"; DestDir: `"{app}`"; Flags: ignoreversion recursesubdirs createallsubdirs",
+              "",
+              "[Icons]",
+              "Name: `"{group}\Relay`"; Filename: `"{app}\$($exe.Name)`"",
+              "Name: `"{autodesktop}\Relay`"; Filename: `"{app}\$($exe.Name)`"; Tasks: desktopicon",
+              "",
+              "[Tasks]",
+              "Name: `"desktopicon`"; Description: `"Create a desktop shortcut`"; GroupDescription: `"Additional icons:`"; Flags: unchecked",
+              "",
+              "[Run]",
+              "Filename: `"{app}\$($exe.Name)`"; Description: `"Launch Relay`"; Flags: nowait postinstall skipifsilent"
+            )
+            Set-Content -Path $issPath -Value ($issLines -join [Environment]::NewLine) -Encoding UTF8
+            & $iscc $issPath
+            Remove-Item -Force $issPath -ErrorAction SilentlyContinue
+
+            $setupPath = Join-Path $outDir "$setupBase.exe"
+            if (Test-Path $setupPath) {
+              $setupHash = (Get-FileHash -Path $setupPath -Algorithm SHA256).Hash.ToLower()
+              "$setupHash  $setupBase.exe" | Set-Content -Path "$setupPath.sha256" -Encoding ASCII
+            }
+          } else {
+            Write-Host "Inno Setup (iscc) not found; skipping setup.exe"
+          }
+
+          Get-ChildItem -Path $outDir | Format-Table Name, Length
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: relay-windows-x64
+          path: release-artifacts/*
+          retention-days: 30

@@ -1,0 +1,299 @@
+{
+  "version": 1,
+  "description": "Cross-platform golden test vectors for RelayCore (Swift) and CrossPlatform (Flutter/Dart).",
+  "shellQuote": [
+    {"input": "dev", "expected": "'dev'"},
+    {"input": "one'two", "expected": "'one'\\''two'"},
+    {"input": "a b;rm -rf /", "expected": "'a b;rm -rf /'"},
+    {"input": "", "expected": "''"}
+  ],
+  "hostSafe": [
+    {"input": "example.net", "expected": true},
+    {"input": "::1", "expected": true},
+    {"input": "dev-1_a", "expected": true},
+    {"input": "中文主机", "expected": true},
+    {"input": "", "expected": false},
+    {"input": ".", "expected": false},
+    {"input": "..", "expected": false},
+    {"input": "-oProxyCommand=cat", "expected": false},
+    {"input": "host name", "expected": false},
+    {"input": "a@b", "expected": false},
+    {"input": "a\nb", "expected": false},
+    {"input": "a/b", "expected": false}
+  ],
+  "hostConfigTokenize": [
+    {"line": "HostName 1.2.3.4#inline-comment", "expected": ["HostName", "1.2.3.4"]},
+    {"line": "Port=2222 # trailing comment", "expected": ["Port", "2222"]},
+    {"line": "User = \"alice\" # user comment", "expected": ["User", "alice"]},
+    {"line": "IdentityFile \"/Users/test/my keys/id_ed25519\"", "expected": ["IdentityFile", "/Users/test/my keys/id_ed25519"]},
+    {"line": "IdentityFile \"/Users/test/my #1/id_rsa\"", "expected": ["IdentityFile", "/Users/test/my #1/id_rsa"]},
+    {"line": "Include \"my conf/*.conf\" 'other dir/*.conf'", "expected": ["Include", "my conf/*.conf", "other dir/*.conf"]},
+    {"line": "HostName = 5.6.7.8", "expected": ["HostName", "5.6.7.8"]},
+    {"line": "# full line comment", "expected": []}
+  ],
+  "sessionValidName": [
+    {"name": "dev-1", "kind": "ZMX", "expected": true},
+    {"name": "中文", "kind": "ZMX", "expected": true},
+    {"name": "app_v2", "kind": "tmux", "expected": true},
+    {"name": "work.3", "kind": "ZMX", "expected": true},
+    {"name": "work.3", "kind": "tmux", "expected": false},
+    {"name": ".hidden", "kind": "ZMX", "expected": false},
+    {"name": "-rf", "kind": "ZMX", "expected": false},
+    {"name": "a;id", "kind": "tmux", "expected": false},
+    {"name": "foo:bar", "kind": "ZMX", "expected": false},
+    {"name": "a/b", "kind": "ZMX", "expected": false},
+    {"name": "a b", "kind": "tmux", "expected": false},
+    {"name": "", "kind": "ZMX", "expected": false}
+  ],
+  "sessionInstanceID": [
+    {"kind": "ZMX", "instance": "123-1700000001", "expected": true},
+    {"kind": "ZMX", "instance": "123-1700000001-$0", "expected": false},
+    {"kind": "tmux", "instance": "44-55-$0", "expected": true},
+    {"kind": "tmux", "instance": "44-55-$0;echo", "expected": false},
+    {"kind": "tmux", "instance": "44-55", "expected": false},
+    {"kind": "SSH", "instance": "12-34", "expected": false}
+  ],
+  "taskName": [
+    {"title": "Refactor auth | codex", "program": "zsh", "expected": "Refactor auth"},
+    {"title": "Fix bug | claude", "program": "bash", "expected": "Fix bug"},
+    {"title": "Build iOS app", "program": "codex", "expected": "Build iOS app"},
+    {"title": "user@host:~/proj", "program": "codex", "expected": null},
+    {"title": "/Users/lyq/project", "program": "codex", "expected": null},
+    {"title": "~/work", "program": "claude", "expected": null},
+    {"title": "OpenAI Codex", "program": "codex", "expected": null},
+    {"title": "codex", "program": "codex", "expected": null},
+    {"title": "Plain shell title", "program": "zsh", "expected": null}
+  ],
+  "inventoryParse": [
+    {
+      "name": "mixed_banner_and_darwin_arm64",
+      "raw": "Welcome banner\nR_PLATFORM\tDarwin-arm64\nR_HOME\t/Users/dev\nR_HAS_Z\t1\nR_HAS_T\t1\nR_Z\t开发\t\t0\t2\t100-1700000001\nR_T\twork-3\tcodex\t2\t2\t200-1700000002-$1\tFix tests | codex\nR_Z\t;bad\n",
+      "expected": {
+        "platform": "macos-aarch64",
+        "home": "/Users/dev",
+        "zmx": true,
+        "tmux": true,
+        "entries": [
+          {"kind": "ZMX", "name": "开发", "program": "", "connected": false, "legacySymbols": false, "instance": "100-1700000001", "taskTitle": null},
+          {"kind": "tmux", "name": "work-3", "program": "codex", "connected": true, "legacySymbols": false, "instance": "200-1700000002-$1", "taskTitle": "Fix tests"}
+        ]
+      }
+    },
+    {
+      "name": "crlf_and_zero_flags",
+      "raw": "R_PLATFORM\tLinux-x86_64\r\nR_HOME\t/home/dev\r\nR_HAS_Z\t0\r\nR_HAS_T\t0\r\nR_Z\tdev\r\nR_T\tmain\tcodex\t1\t1\t1-2-$0\r\n",
+      "expected": {
+        "platform": "linux-x86_64",
+        "home": "/home/dev",
+        "zmx": false,
+        "tmux": false,
+        "entries": [
+          {"kind": "ZMX", "name": "dev", "program": "", "connected": false, "legacySymbols": true, "instance": "", "taskTitle": null},
+          {"kind": "tmux", "name": "main", "program": "codex", "connected": true, "legacySymbols": true, "instance": "1-2-$0", "taskTitle": null}
+        ]
+      }
+    }
+  ],
+  "sessionCommands": [
+    {
+      "action": "connect",
+      "kind": "tmux",
+      "name": "work.3",
+      "allowRecreate": true,
+      "expectedExact": "exit 1"
+    },
+    {
+      "action": "connect",
+      "kind": "tmux",
+      "name": "work-3",
+      "allowRecreate": true,
+      "expectedContains": ["unsetopt EQUALS", "tmux has-session -t ='work-3'", "exec tmux attach-session -t ='work-3'", "exec tmux new-session -s 'work-3'"]
+    },
+    {
+      "action": "connect",
+      "kind": "zmx",
+      "name": "work.3",
+      "allowRecreate": true,
+      "expectedContains": ["zmx_state=$(", "ended=1", "zmx kill 'work.3' --force", "exec zmx attach 'work.3'"]
+    },
+    {
+      "action": "connect",
+      "kind": "zmx",
+      "name": "dev",
+      "allowRecreate": false,
+      "expectedContains": ["exec zmx attach 'dev'", "exit 1"],
+      "expectedNotContains": ["zmx kill 'dev' --force"]
+    },
+    {
+      "action": "resume",
+      "kind": "tmux",
+      "name": "main",
+      "instance": "44-55-$8",
+      "mismatchNonce": "RelayMismatch-1234",
+      "expectedContains": ["printf '\\033]0;%s\\007' 'RelayMismatch-1234'", "exec tmux attach-session -t '$8'", "'44-55-$8'"]
+    },
+    {
+      "action": "resume",
+      "kind": "zmx",
+      "name": "dev",
+      "instance": "123-456",
+      "mismatchNonce": null,
+      "expectedContains": ["exec zmx attach 'dev'", "'123-456'"],
+      "expectedNotContains": ["\\033]0;"]
+    },
+    {
+      "action": "resume",
+      "kind": "tmux",
+      "name": "main",
+      "instance": "",
+      "mismatchNonce": "RelayMismatch-1234",
+      "expectedExact": "exit 1"
+    },
+    {
+      "action": "create",
+      "kind": "zmx",
+      "name": "dev",
+      "codex": true,
+      "expectedContains": ["zmx list --short | grep -Fxq -- 'dev'", "exec zmx attach 'dev' codex"]
+    },
+    {
+      "action": "kill",
+      "kind": "zmx",
+      "name": "2",
+      "instance": "123-222",
+      "expectedContains": ["zmx kill '2' --force", "RELAY_SESSION_CHANGED", "RELAY_SESSION_ENDED", "RELAY_SESSION_FAILED"]
+    },
+    {
+      "action": "kill",
+      "kind": "tmux",
+      "name": "2",
+      "instance": "333-456-$8",
+      "expectedContains": ["tmux kill-session -t '$8'", "RELAY_SESSION_CHANGED", "RELAY_SESSION_ENDED"]
+    }
+  ],
+  "safeName": [
+    {"name": "report.pdf", "expected": true},
+    {"name": "报告 (2).zip", "expected": true},
+    {"name": "", "expected": false},
+    {"name": ".", "expected": false},
+    {"name": "..", "expected": false},
+    {"name": "../test", "expected": false},
+    {"name": "a/hello", "expected": false},
+    {"name": "a:b", "expected": false},
+    {"name": "bad\u202egnp.exe", "expected": false},
+    {"name": "bad\u2066a", "expected": false},
+    {"name": "bad\u2067gpj.command", "expected": false},
+    {"name": "bad\u2068a", "expected": false},
+    {"name": "bad\u2069a", "expected": false},
+    {"name": "a\u200eb", "expected": false},
+    {"name": "a\u200fb", "expected": false},
+    {"name": "a\u061cb", "expected": false},
+    {"name": "a\u0000b", "expected": false},
+    {"name": "repeat_240", "repeatChar": "a", "repeatCount": 240, "expected": true},
+    {"name": "repeat_241", "repeatChar": "a", "repeatCount": 241, "expected": false}
+  ],
+  "resolvedDownloadName": [
+    {"headerName": "project", "queryPath": ".", "isZip": true, "expected": "project.zip"},
+    {"headerName": null, "queryPath": "/tmp/file.txt", "isZip": false, "expected": "file.txt"},
+    {"headerName": "", "queryPath": "/tmp/folder", "isZip": true, "expected": "folder.zip"}
+  ],
+  "terminalFilePathParse": [
+    {"raw": "file:///tmp/a%20b.png", "explicit": false, "expected": "/tmp/a b.png"},
+    {"raw": "file://localhost/tmp/a.png", "explicit": false, "expected": "/tmp/a.png"},
+    {"raw": "file://evil.example/etc/passwd", "explicit": false, "expected": null},
+    {"raw": "file:///tmp/a%00b", "explicit": false, "expected": null},
+    {"raw": "file:///tmp/a%0ab", "explicit": false, "expected": null},
+    {"raw": "src/Test.swift:122-128", "explicit": false, "expected": "src/Test.swift"},
+    {"raw": "Sources/Relay/Hosts.swift:42:10:", "explicit": false, "expected": "Sources/Relay/Hosts.swift"},
+    {"raw": "Sources/Relay/Hosts.swift:42:", "explicit": false, "expected": "Sources/Relay/Hosts.swift"},
+    {"raw": "报告.html", "explicit": false, "expected": "报告.html"},
+    {"raw": "~/Downloads/示例文稿_0.6.6_aarch64.dmg，", "explicit": false, "expected": "~/Downloads/示例文稿_0.6.6_aarch64.dmg"},
+    {"raw": "https://a/file.zip", "explicit": false, "expected": null},
+    {"raw": "//host/a.txt", "explicit": false, "expected": null},
+    {"raw": "/", "explicit": false, "expected": null},
+    {"raw": "ftp://host/n.jpg", "explicit": false, "expected": null},
+    {"raw": "/tmp/x\n/hello", "explicit": false, "expected": null},
+    {"raw": "2026/12/17", "explicit": false, "expected": null},
+    {"raw": "-rf", "explicit": false, "expected": null}
+  ],
+  "terminalFilePathResolve": [
+    {
+      "link": null,
+      "explicit": false,
+      "row": "• 本地安装包：~/Downloads/示例文稿_0.6.6_aarch64.dmg，已完成",
+      "offset": 20,
+      "expected": "~/Downloads/示例文稿_0.6.6_aarch64.dmg"
+    },
+    {
+      "link": null,
+      "explicit": false,
+      "row": "• 本地安装包：~/Downloads/示例文稿_0.6.6_aarch64.dmg，已完成",
+      "offset": 1,
+      "expected": null
+    },
+    {
+      "link": null,
+      "explicit": false,
+      "row": "'~/a b/文件.html'",
+      "offset": 5,
+      "expected": "~/a b/文件.html"
+    },
+    {
+      "link": "https://example.com",
+      "explicit": true,
+      "row": "/tmp/f.png",
+      "offset": 3,
+      "expected": null
+    }
+  ],
+  "previewKindAndDetect": [
+    {"path": "说明.HTML", "prefixBase64": "", "expectedKind": "html", "expectedDetect": "html"},
+    {"path": "照片.HEIC", "prefixBase64": "", "expectedKind": "image", "expectedDetect": "image"},
+    {"path": "清单.PDF", "prefixBase64": "", "expectedKind": "pdf", "expectedDetect": "pdf"},
+    {"path": "a.xlsx", "prefixBase64": "", "expectedKind": "quick", "expectedDetect": "quick"},
+    {"path": "a.dmg", "prefixBase64": "", "expectedKind": null, "expectedDetect": null},
+    {"path": "report.txt", "prefixUtf8": "  <!DOCTYPE html>\n<title>Hello</title>", "expectedKind": "text", "expectedDetect": "text"},
+    {"path": "test.xml", "prefixUtf8": "<?xml version='1.0'?><svg/>", "expectedKind": "text", "expectedDetect": "text"},
+    {"path": "notes.md", "prefixUtf8": "%PDF-1.7\n", "expectedKind": "text", "expectedDetect": "text"},
+    {"path": "report", "prefixUtf8": "  <!DOCTYPE html>\n<title>Hello</title>", "expectedKind": null, "expectedDetect": "html"},
+    {"path": "icon", "prefixUtf8": "<?xml version='1.0'?><svg/>", "expectedKind": null, "expectedDetect": "svg"},
+    {"path": "doc", "prefixUtf8": "%PDF-1.7\n", "expectedKind": null, "expectedDetect": "pdf"},
+    {"path": "bm25_report", "prefixUtf8": "bm25 score = 0.92\n", "expectedKind": null, "expectedDetect": null},
+    {"path": "noext_png", "prefixBase64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "expectedKind": null, "expectedDetect": "image"}
+  ],
+  "sessionIdle": [
+    {"elapsed": -1, "language": "zh-Hans", "expectedLabel": "刚刚操作", "expectedCompact": "刚刚"},
+    {"elapsed": 59.9, "language": "zh-Hans", "expectedLabel": "刚刚操作", "expectedCompact": "刚刚"},
+    {"elapsed": 60, "language": "zh-Hans", "expectedLabel": "未操作 1 分钟", "expectedCompact": "1分"},
+    {"elapsed": 3599, "language": "zh-Hans", "expectedLabel": "未操作 59 分钟", "expectedCompact": "59分"},
+    {"elapsed": 3600, "language": "zh-Hans", "expectedLabel": "未操作 1 小时", "expectedCompact": "1时"},
+    {"elapsed": 7380, "language": "zh-Hans", "expectedLabel": "未操作 2 小时 3 分", "expectedCompact": "2时"},
+    {"elapsed": 86400, "language": "zh-Hans", "expectedLabel": "未操作 1 天", "expectedCompact": "1天"},
+    {"elapsed": 7380, "language": "en", "expectedLabel": "Idle 2h 3m", "expectedCompact": "2h"},
+    {"elapsed": 0, "language": "en", "expectedLabel": "Just now", "expectedCompact": "now"},
+    {"elapsed": 86400, "language": "en", "expectedLabel": "Idle 1d", "expectedCompact": "1d"},
+    {"elapsed": 600, "language": "ja", "expectedLabel": "10分前", "expectedCompact": "10分"}
+  ],
+  "localization": [
+    {"language": "zh-Hans", "source": "Open {0}, {1}, {2}", "args": ["{1} %@", "main", "zsh"], "expected": "打开 {1} %@，main，zsh"},
+    {"language": "en", "source": "Page {0}", "args": ["5"], "expected": "Page 5"},
+    {"language": "en", "source": "Object {key} has {0} items", "args": ["3"], "expected": "Object {key} has 3 items"},
+    {"language": "en", "source": "Nested {{0}} test", "args": ["7"], "expected": "Nested {7} test"},
+    {"language": "en", "source": "Unclosed {0", "args": ["1"], "expected": "Unclosed {0"},
+    {"language": "de", "source": "Import…", "args": [], "expected": "Importieren…"},
+    {"language": "pt-BR", "source": "Download", "args": [], "expected": "Baixar"},
+    {"language": "ja", "source": "Settings", "args": [], "expected": "設定"}
+  ],
+  "sessionActivity": [
+    {"text": "Working (4m 32s • esc to interrupt)", "expectedRunning": true},
+    {"text": "生成中（按 Esc 中断）", "expectedRunning": true},
+    {"text": "Done.\n$ ", "expectedRunning": false}
+  ],
+  "authFailureGuard": [
+    {"tail": "Permission denied (publickey).", "expectedBlocked": true},
+    {"tail": "Host key verification failed.", "expectedBlocked": true},
+    {"tail": "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!", "expectedBlocked": true},
+    {"tail": "Too many authentication failures", "expectedBlocked": true},
+    {"tail": "Connection reset by peer", "expectedBlocked": false}
+  ]
+}
