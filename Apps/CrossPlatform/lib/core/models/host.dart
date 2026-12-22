@@ -324,7 +324,11 @@ class HostReader {
     if (rawPath == '~') return homeDirectory;
     if (rawPath.startsWith('~/') || rawPath.startsWith(r'~\')) {
       if (homeDirectory.isEmpty) return rawPath;
-      return p.join(homeDirectory, rawPath.substring(2));
+      final rest = rawPath.substring(2);
+      if (homeDirectory.startsWith('/') && !homeDirectory.contains(r'\')) {
+        return p.posix.join(homeDirectory, rest.replaceAll(r'\', '/'));
+      }
+      return p.join(homeDirectory, rest);
     }
     return rawPath;
   }

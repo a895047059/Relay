@@ -49,11 +49,13 @@ jobs:
         working-directory: Apps/CrossPlatform
         run: flutter pub get
 
-      - name: Analyze & run tests (including 146 golden protocol vectors)
+      - name: Analyze Flutter code
         working-directory: Apps/CrossPlatform
-        run: |
-          flutter analyze
-          flutter test -r expanded
+        run: flutter analyze
+
+      - name: Run Flutter tests (including 146 golden protocol vectors)
+        working-directory: Apps/CrossPlatform
+        run: flutter test -r expanded
 
       - name: Build Windows Release
         working-directory: Apps/CrossPlatform
