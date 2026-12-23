@@ -10,11 +10,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/a895047059/Relay/releases/download/v1.8.7/Relay-1.8.7-arm64.dmg"><img src="Docs/Brand/Download-en.png" height="46" alt="Download for Mac (DMG)"></a>
+  <a href="https://github.com/a895047059/Relay/releases/download/v1.8.8/Relay-1.8.8-arm64.dmg"><img src="Docs/Brand/Download-en.png" height="46" alt="Download for Mac (DMG)"></a>
 </p>
 
 <p align="center">
-  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.8.7">v1.8.7</a> · <a href="https://relay.resourse.cn/update/Relay-1.8.7-arm64.dmg">Download mirror</a> · <a href="LICENSE">MIT</a>
+  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.8.8">v1.8.8</a> · <a href="https://relay.resourse.cn/update/Relay-1.8.8-arm64.dmg">Download mirror</a> · <a href="LICENSE">MIT</a>
 </p>
 
 https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
@@ -25,7 +25,7 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 
 ## Install Relay
 
-**[Download for Mac · DMG](https://github.com/a895047059/Relay/releases/download/v1.8.7/Relay-1.8.7-arm64.dmg)** · [Download mirror](https://relay.resourse.cn/update/Relay-1.8.7-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.8.7/Relay-1.8.7-arm64.dmg.sha256)
+**[Download for Mac · DMG](https://github.com/a895047059/Relay/releases/download/v1.8.8/Relay-1.8.8-arm64.dmg)** · [Download mirror](https://relay.resourse.cn/update/Relay-1.8.8-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.8.8/Relay-1.8.8-arm64.dmg.sha256)
 
 Open the disk image and drag **Relay** into **Applications**. Relay starts in English. Press **⌘,** and use **Language** to switch between 10 languages without closing your terminals. The demo is in Simplified Chinese.
 
@@ -35,11 +35,11 @@ Open the disk image and drag **Relay** into **Applications**. Relay starts in En
 <summary>Check the download against this SHA-256 hash</summary>
 
 ```sh
-shasum -a 256 ~/Downloads/Relay-1.8.7-arm64.dmg
+shasum -a 256 ~/Downloads/Relay-1.8.8-arm64.dmg
 ```
 
 ```text
-ff2061ca9d7e80405b166e4061faa37fb9d3375009e42e80830783d449743cd0
+bb37ff3de6d84f5f928c1f9f62011fc4eabef5550051edcc151e47106e14a6d1
 ```
 
 </details>

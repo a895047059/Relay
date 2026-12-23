@@ -46,6 +46,10 @@ class _MobileTerminalPageState extends State<MobileTerminalPage> {
   void initState() {
     super.initState();
     _attachInterceptor(_console);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      widget.controller.reconnectOnEnter(_console);
+    });
   }
 
   @override

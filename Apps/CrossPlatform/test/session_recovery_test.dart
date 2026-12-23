@@ -246,6 +246,469 @@ Host *
       expect(tab.needsNegotiation, isTrue);
       engine.dispose();
     });
+
+    test('keepAliveInterval is 10s and steady low-frequency 60s probing never gives up',
+        () async {
+      expect(SshEngine.defaultKeepAliveInterval, const Duration(seconds: 10));
+      expect(SessionRecoveryEngine.defaultSteadyProbeSeconds, 60);
+      expect(
+        SessionRecoveryEngine.defaultForegroundDebounce,
+        const Duration(seconds: 5),
+      );
+
+      final storage = MemoryRecoveryStorage();
+      var probeCount = 0;
+      var resumed = false;
+      final tab = RecoverableTabState(
+        id: 't-steady',
+        host: host,
+        session: const RemoteSession(
+          kind: SessionKind.zmx,
+          name: 'worker',
+          instance: '',
+        ),
+        ended: true,
+        disconnected: true,
+      );
+
+      final defaultEngine = SessionRecoveryEngine(
+        storage: storage,
+        buildNumber: 30,
+        getHosts: () => const [host],
+        getTabs: () => [tab],
+        getActiveTabId: () => 't-steady',
+        inspectHost: (_) async => const Inventory(platform: 'linux-x86_64'),
+        onResumeSession: (_, _, _) async {},
+        onNeedsNegotiation: (_) {},
+        onTabUpdated: (_) {},
+      );
+      expect(defaultEngine.delayForAttempt(0), 2);
+      expect(defaultEngine.delayForAttempt(1), 5);
+      expect(defaultEngine.delayForAttempt(2), 15);
+      expect(defaultEngine.delayForAttempt(3), 30);
+      expect(defaultEngine.delayForAttempt(4), 60);
+      expect(defaultEngine.delayForAttempt(5), 60);
+      expect(defaultEngine.delayForAttempt(42), 60);
+      defaultEngine.dispose();
+
+      final engine = SessionRecoveryEngine(
+        storage: storage,
+        buildNumber: 30,
+        delays: const [0, 0],
+        steadyProbeSeconds: 0,
+        getHosts: () => const [host],
+        getTabs: () => [tab],
+        getActiveTabId: () => 't-steady',
+        inspectHost: (_) async {
+          probeCount++;
+          if (probeCount <= 3) {
+            throw const RemoteFailure('Operation timed out', temporary: true);
+          }
+          return const Inventory(
+            platform: 'linux-x86_64',
+            zmx: true,
+            entries: [
+              RemoteSession(
+                kind: SessionKind.zmx,
+                name: 'worker',
+                instance: '800-1766500001',
+              ),
+            ],
+          );
+        },
+        onResumeSession: (_, _, matched) async {
+          resumed = true;
+          tab.session = matched;
+          tab.ended = false;
+          tab.disconnected = false;
+        },
+        onNeedsNegotiation: (_) {},
+        onTabUpdated: (_) {},
+      );
+
+      await engine.onTabChanged(tab);
+      for (var i = 0; i < 40 && !resumed; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(probeCount, 4);
+      expect(resumed, isTrue);
+      expect(tab.session.instance, '800-1766500001');
+      engine.dispose();
+    });
+
+    test('reconnectOnEnter interrupts sleeping backoff and respects auth failure guard',
+        () async {
+      final storage = MemoryRecoveryStorage();
+      var probeCount = 0;
+      var resumed = false;
+
+      final tab = RecoverableTabState(
+        id: 't-enter',
+        host: host,
+        session: const RemoteSession(
+          kind: SessionKind.tmux,
+          name: 'api',
+          instance: '200-300-\$0',
+        ),
+        ended: true,
+        disconnected: true,
+      );
+      final authTab = RecoverableTabState(
+        id: 't-auth',
+        host: host,
+        session: const RemoteSession(
+          kind: SessionKind.zmx,
+          name: 'locked',
+          instance: '400-500',
+        ),
+        ended: true,
+        disconnected: true,
+        tailText: 'Host key verification failed.',
+      );
+
+      final engine = SessionRecoveryEngine(
+        storage: storage,
+        buildNumber: 30,
+        delays: const [60],
+        steadyProbeSeconds: 60,
+        getHosts: () => const [host],
+        getTabs: () => [tab, authTab],
+        getActiveTabId: () => 't-enter',
+        inspectHost: (_) async {
+          probeCount++;
+          return const Inventory(
+            platform: 'linux-x86_64',
+            tmux: true,
+            entries: [
+              RemoteSession(
+                kind: SessionKind.tmux,
+                name: 'api',
+                instance: '200-300-\$0',
+              ),
+            ],
+          );
+        },
+        onResumeSession: (_, _, _) async {
+          resumed = true;
+          tab.ended = false;
+          tab.disconnected = false;
+        },
+        onNeedsNegotiation: (_) {},
+        onTabUpdated: (_) {},
+      );
+
+      await engine.onTabChanged(tab);
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      expect(probeCount, 0);
+
+      // Auth-blocked tab must NOT reconnect on enter
+      expect(engine.reconnectOnEnter('t-auth'), isFalse);
+      expect(probeCount, 0);
+
+      // Disconnected tab interrupts 60s backoff immediately on enter
+      expect(engine.reconnectOnEnter('t-enter'), isTrue);
+      for (var i = 0; i < 30 && !resumed; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(probeCount, 1);
+      expect(resumed, isTrue);
+      engine.dispose();
+    });
+
+    test('foregroundResumed debounces same host within 5s and WorkspaceController recovers zombie sessions',
+        () async {
+      var now = DateTime.utc(2026, 12, 23, 9, 0, 0);
+      var probeCount = 0;
+      var connectedCount = 0;
+
+      final controller = WorkspaceController(
+        credentialStore: CredentialStore(memoryOnly: true),
+        recoveryDelays: const [60],
+        steadyProbeSeconds: 60,
+        foregroundDebounce: const Duration(seconds: 5),
+        clock: () => now,
+      );
+      addTearDown(controller.dispose);
+
+      controller.hosts = [host];
+      controller.ensureRecoveryInitialized();
+
+      final zombie = ConsoleSession(
+        id: 'c-zombie',
+        host: host,
+        session: const RemoteSession(
+          kind: SessionKind.zmx,
+          name: 'agent',
+          instance: '501-1766500009',
+        ),
+        isLocal: false,
+        lastOpened: 1,
+      );
+      zombie.connected = true;
+      zombie.ended = false;
+      zombie.transportAliveOverride = () => false; // Dead underlying socket!
+      controller.consoles.add(zombie);
+
+      controller.inspectHostOverride = (_) async {
+        probeCount++;
+        if (probeCount == 1) {
+          throw const RemoteFailure('Broken pipe', temporary: true);
+        }
+        return const Inventory(
+          platform: 'linux-x86_64',
+          zmx: true,
+          entries: [
+            RemoteSession(
+              kind: SessionKind.zmx,
+              name: 'agent',
+              instance: '501-1766500009',
+            ),
+          ],
+        );
+      };
+      controller.connectConsoleOverride = (
+        c, {
+        required bool create,
+        bool codex = false,
+        bool resumeStrict = false,
+      }) async {
+        connectedCount++;
+        c.connected = true;
+        c.ended = false;
+        c.disconnected = false;
+        c.transportAliveOverride = () => true;
+      };
+
+      // First foreground resume: detects zombie and triggers immediate probe (fails temporarily)
+      controller.onAppResumed();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(probeCount, 1);
+      expect(zombie.disconnected, isTrue);
+
+      // Second resume 2s later: debounced within 5s window -> no extra probe
+      now = now.add(const Duration(seconds: 2));
+      controller.onAppResumed();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(probeCount, 1);
+
+      // Third resume 6s after first: outside 5s debounce -> probes & reconnects cleanly!
+      now = now.add(const Duration(seconds: 4));
+      controller.onAppResumed();
+      for (var i = 0; i < 30 && connectedCount == 0; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(probeCount, 2);
+      expect(connectedCount, 1);
+      expect(zombie.connected, isTrue);
+      expect(zombie.ended, isFalse);
+
+      // Verify activateSession interrupts sleeping backoff on a disconnected session
+      zombie.connected = false;
+      zombie.ended = true;
+      zombie.disconnected = true;
+      zombie.retryPending = true;
+      controller.activateSession(zombie);
+      for (var i = 0; i < 30 && connectedCount < 2; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(probeCount, 3);
+      expect(connectedCount, 2);
+      expect(zombie.connected, isTrue);
+    });
+
+    test('detects abnormal disconnect signatures for persistent sessions', () {
+      for (final sample in [
+        'Connection to 10.0.0.1 closed by remote host.',
+        'client_loop: send disconnect: Broken pipe',
+        'Connection reset by peer',
+        'Operation timed out',
+      ]) {
+        expect(
+          SessionRecoveryEngine.isUnexpectedDisconnect(
+            kind: SessionKind.zmx,
+            needsNegotiation: false,
+            hasInstanceId: false,
+            exitCode: 1,
+            tailText: sample,
+          ),
+          isTrue,
+          reason: 'Should detect abnormal disconnect for: $sample',
+        );
+      }
+      expect(
+        SessionRecoveryEngine.isUnexpectedDisconnect(
+          kind: SessionKind.plain,
+          needsNegotiation: false,
+          hasInstanceId: false,
+          exitCode: 255,
+          tailText: 'Broken pipe',
+        ),
+        isFalse,
+      );
+    });
+
+    test('handleInteractiveDone with exitCode 0 does not trigger auto-reconnect',
+        () async {
+      var probeCount = 0;
+      final controller = WorkspaceController(
+        credentialStore: CredentialStore(memoryOnly: true),
+        recoveryDelays: const [0],
+        steadyProbeSeconds: 0,
+      );
+      addTearDown(controller.dispose);
+      controller.hosts = [host];
+      controller.ensureRecoveryInitialized();
+      controller.inspectHostOverride = (_) async {
+        probeCount++;
+        return const Inventory(platform: 'linux-x86_64', zmx: true);
+      };
+
+      final console = ConsoleSession(
+        id: 'c-clean-exit',
+        host: host,
+        session: const RemoteSession(
+          kind: SessionKind.zmx,
+          name: 'clean',
+          instance: '300-1766500001',
+        ),
+        isLocal: false,
+        lastOpened: 1,
+      );
+      console.connected = true;
+      controller.consoles.add(console);
+
+      await controller.handleInteractiveDone(console, exitCode: 0);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      expect(console.ended, isTrue);
+      expect(console.disconnected, isFalse);
+      expect(console.retryPending, isFalse);
+      expect(probeCount, 0);
+    });
+
+    test('empty instance with matched == null transitions to needsNegotiation without recreating',
+        () async {
+      final storage = MemoryRecoveryStorage();
+      var resumed = false;
+      var negotiated = false;
+      final tab = RecoverableTabState(
+        id: 't-empty-inst',
+        host: host,
+        session: const RemoteSession(
+          kind: SessionKind.zmx,
+          name: 'vanished',
+          instance: '',
+        ),
+        ended: true,
+        disconnected: true,
+      );
+
+      final engine = SessionRecoveryEngine(
+        storage: storage,
+        buildNumber: 30,
+        delays: const [0],
+        getHosts: () => const [host],
+        getTabs: () => [tab],
+        getActiveTabId: () => 't-empty-inst',
+        inspectHost: (_) async =>
+            const Inventory(platform: 'linux-x86_64', zmx: true, entries: []),
+        onResumeSession: (_, _, _) async => resumed = true,
+        onNeedsNegotiation: (_) => negotiated = true,
+        onTabUpdated: (_) {},
+      );
+
+      await engine.onTabChanged(tab);
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      expect(resumed, isFalse);
+      expect(negotiated, isTrue);
+      expect(tab.needsNegotiation, isTrue);
+      expect(tab.retryPending, isFalse);
+      engine.dispose();
+    });
+
+    test('openSession does not reuse authBlocked session and foregroundResumed clears stale offline',
+        () async {
+      var connectCount = 0;
+      final controller = WorkspaceController(
+        credentialStore: CredentialStore(memoryOnly: true),
+        recoveryDelays: const [60],
+      );
+      addTearDown(controller.dispose);
+      controller.hosts = [host];
+      controller.ensureRecoveryInitialized();
+      controller.connectConsoleOverride = (
+        c, {
+        required bool create,
+        bool codex = false,
+        bool resumeStrict = false,
+      }) async {
+        connectCount++;
+        c.connected = true;
+        c.ended = false;
+      };
+
+      const targetSession = RemoteSession(
+        kind: SessionKind.zmx,
+        name: 'prod',
+        instance: '701-1766500001',
+      );
+      final blocked = ConsoleSession(
+        id: 'c-blocked',
+        host: host,
+        session: targetSession,
+        isLocal: false,
+        lastOpened: 1,
+      );
+      blocked.ended = true;
+      blocked.disconnected = true;
+      blocked.authBlocked = true;
+      controller.consoles.add(blocked);
+
+      final reopened = await controller.openSession(host, targetSession);
+      expect(reopened.id, isNot(equals(blocked.id)));
+      expect(connectCount, 1);
+      expect(reopened.connected, isTrue);
+
+      // foregroundResumed clears stale _suspended = true offline flag
+      var probeCount = 0;
+      final tab = RecoverableTabState(
+        id: 't-stale-offline',
+        host: host,
+        session: targetSession,
+        ended: true,
+        disconnected: true,
+      );
+      final engine = SessionRecoveryEngine(
+        storage: MemoryRecoveryStorage(),
+        buildNumber: 30,
+        delays: const [60],
+        getHosts: () => const [host],
+        getTabs: () => [tab],
+        getActiveTabId: () => 't-stale-offline',
+        inspectHost: (_) async {
+          probeCount++;
+          return const Inventory(
+            platform: 'linux-x86_64',
+            zmx: true,
+            entries: [targetSession],
+          );
+        },
+        onResumeSession: (_, _, _) async {
+          tab.ended = false;
+          tab.disconnected = false;
+        },
+        onNeedsNegotiation: (_) {},
+        onTabUpdated: (_) {},
+      );
+      engine.setNetworkOnline(false);
+      expect(engine.isSuspended, isTrue);
+      engine.foregroundResumed();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(engine.isSuspended, isFalse);
+      expect(probeCount, 1);
+      engine.dispose();
+    });
   });
 
   group('Protocol edge cases', () {

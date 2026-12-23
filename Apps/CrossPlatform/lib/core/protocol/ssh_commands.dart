@@ -19,6 +19,19 @@ class SSHCommands {
 
   static const String paneTitle = '#{s/[\\x01-\\x1f]/ /g:pane_title}';
 
+  static const List<String> sshOptions = [
+    '-o',
+    'ConnectTimeout=8',
+    '-o',
+    'TCPKeepAlive=yes',
+    '-o',
+    'ServerAliveInterval=10',
+    '-o',
+    'ServerAliveCountMax=6',
+    '-o',
+    'RemoteCommand=none',
+  ];
+
   /// Exact macOS Relay 1.8.7 `SSH.probe` script, including ZMX 1.0.2 `ended=` tombstone filtering
   /// and `R_HAS_Z=1` / `R_HAS_T=1` capability markers.
   static const String probe = environment +

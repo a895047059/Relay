@@ -30,6 +30,23 @@ class DesktopShell extends StatefulWidget {
 
 class _DesktopShellState extends State<DesktopShell> {
   bool _showDualFiles = false;
+  String? _lastEnteredConsoleId;
+
+  void _ensureEnteredConsoleRecovered(WorkspaceController c) {
+    final active = c.activeConsole;
+    if (active == null) {
+      _lastEnteredConsoleId = null;
+      return;
+    }
+    if (_lastEnteredConsoleId == active.id) return;
+    _lastEnteredConsoleId = active.id;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (widget.controller.activeConsole?.id == active.id) {
+        widget.controller.reconnectOnEnter(active);
+      }
+    });
+  }
 
   Future<void> _uploadShortcut() async {
     final c = widget.controller;
@@ -155,6 +172,7 @@ class _DesktopShellState extends State<DesktopShell> {
   Widget _buildMainPane(BuildContext context, WorkspaceController c) {
     final chrome = c.theme.chrome;
     if (c.activeConsole != null) {
+      _ensureEnteredConsoleRecovered(c);
       return DesktopConsoleView(
         controller: c,
         console: c.activeConsole!,
@@ -163,6 +181,7 @@ class _DesktopShellState extends State<DesktopShell> {
             setState(() => _showDualFiles = !_showDualFiles),
       );
     }
+    _lastEnteredConsoleId = null;
     if (c.selectedHost != null) {
       return DesktopOverview(
         controller: c,

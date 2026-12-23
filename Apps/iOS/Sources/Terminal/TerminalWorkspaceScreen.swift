@@ -199,6 +199,12 @@ struct TerminalWorkspaceScreen: View {
                 uploadLocalFile(url)
             }
         }
+        .onAppear {
+            store.reconnectOnEnter(session.id)
+        }
+        .onChange(of: session.id) { _, newID in
+            store.reconnectOnEnter(newID)
+        }
         .onChange(of: selectedPhotoItem) { _, newItem in
             guard let newItem else { return }
             Task {
@@ -227,8 +233,7 @@ struct TerminalWorkspaceScreen: View {
             Menu {
                 ForEach(store.sessions) { item in
                     Button {
-                        item.markViewed()
-                        store.activeSessionID = item.id
+                        store.openOrActivateSession(item)
                     } label: {
                         HStack {
                             Text("\(item.session.displayName) · \(item.hostName)")
@@ -380,8 +385,7 @@ struct TerminalWorkspaceScreen: View {
               let idx = store.sessions.firstIndex(where: { $0.id == session.id }) else { return }
         let nextIdx = (idx + delta + store.sessions.count) % store.sessions.count
         let next = store.sessions[nextIdx]
-        next.markViewed()
-        store.activeSessionID = next.id
+        store.openOrActivateSession(next)
     }
 
     private func openPathPreview(_ path: String) {

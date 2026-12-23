@@ -341,4 +341,49 @@ void main() {
       );
     }
   });
+
+  test('golden: sshOptions', () {
+    final expected = (golden['sshOptions'] as List).cast<String>();
+    expect(SSHCommands.sshOptions, equals(expected));
+  });
+
+  test('golden: transientDisconnectOutput', () {
+    for (final item in (golden['transientDisconnectOutput'] as List)
+        .cast<Map<String, dynamic>>()) {
+      expect(
+        SessionRecoveryEngine.isTransientDisconnectOutput(
+          item['tail'] as String,
+        ),
+        equals(item['expected']),
+        reason: 'transientDisconnectOutput(${item['tail']})',
+      );
+    }
+  });
+
+  test('golden: recoveryShouldReconnect', () {
+    for (final item in (golden['recoveryShouldReconnect'] as List)
+        .cast<Map<String, dynamic>>()) {
+      expect(
+        SessionRecoveryEngine.shouldReconnect(
+          exitCode: item['exitCode'] as int?,
+          tail: item['tail'] as String,
+          hasInstanceId: item['hasInstanceID'] as bool,
+          isPersistent: item['isPersistent'] as bool,
+        ),
+        equals(item['expected']),
+        reason: 'recoveryShouldReconnect($item)',
+      );
+    }
+  });
+
+  test('golden: recoveryRetryDelays', () {
+    for (final item in (golden['recoveryRetryDelays'] as List)
+        .cast<Map<String, dynamic>>()) {
+      expect(
+        SessionRecoveryEngine.retryDelayForAttempt(item['attempt'] as int),
+        equals(item['expectedDelay']),
+        reason: 'recoveryRetryDelays(${item['attempt']})',
+      );
+    }
+  });
 }

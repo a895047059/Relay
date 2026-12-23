@@ -59,6 +59,10 @@ struct IOSHostProfile: Codable, Identifiable, Hashable, Sendable {
         return "\(userPrefix)\(address)\(portSuffix)"
     }
 
+    var destinationKey: String {
+        "\(address.lowercased()):\(port)|\(user)"
+    }
+
     var isValid: Bool {
         RelayHost.safe(address) && (user.isEmpty || RelayHost.safe(user)) && (1...65535).contains(port)
     }
@@ -123,6 +127,7 @@ final class MobileSessionInstance: Identifiable {
     let id: String
     let hostID: String
     var hostName: String
+    var hostDestination: String
     var isDemo: Bool
     var session: RelaySession
     var state: SessionConnectionState = .connecting
@@ -134,6 +139,9 @@ final class MobileSessionInstance: Identifiable {
     var lastOpenedAt: Date = Date()
     var reconnectAttempts: Int = 0
     var needsNegotiation: Bool = false
+    var retryPending: Bool = false
+    var authBlocked: Bool = false
+    var manuallyDisconnected: Bool = false
 
     /// Unread indicator shown as a warm yellow dot on the Sessions card list.
     var hasUnread: Bool {
@@ -149,11 +157,19 @@ final class MobileSessionInstance: Identifiable {
     @ObservationIgnored var demoShell: DemoTerminalSession?
     @ObservationIgnored var mismatchNonce: String?
     @ObservationIgnored var mismatchSeen: Bool = false
+    @ObservationIgnored var livenessOverride: (() -> Bool)?
+
+    var isTransportAlive: Bool {
+        if isDemo { return true }
+        if let livenessOverride { return livenessOverride() }
+        return ptyChannel?.isConnectionAlive == true
+    }
 
     init(host: IOSHostProfile, session: RelaySession) {
         self.id = "\(host.id)::\(session.id)"
         self.hostID = host.id
         self.hostName = host.name
+        self.hostDestination = host.destinationKey
         self.isDemo = host.isDemo
         self.session = session
         self.currentDirectory = host.isDemo ? DemoWorkspaceEngine.rootPath : ""

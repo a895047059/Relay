@@ -328,6 +328,13 @@ enum Sheet: String,Identifiable {
         if !c.isLocal,c.ended,c.needsNegotiation,!c.autoNegotiated {
             if negotiate(c,automatic:true) { return }
         }
+        if !c.isLocal,c.item.kind != .plain,c.ended,c.disconnected,!c.authBlocked {
+            if let recovery {
+                recovery.reconnectOnEnter(c)
+            } else if negotiate(c,automatic:true) {
+                return
+            }
+        }
         recovery?.save()
         DispatchQueue.main.async { [weak self] in if self?.active === c {c.focus()} }
     }

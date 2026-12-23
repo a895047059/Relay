@@ -40,10 +40,24 @@ class SshInteractiveHandle {
   SshInteractiveHandle({
     required this.client,
     required this.session,
-  });
+  }) {
+    session.done.then(
+      (_) => _sessionClosed = true,
+      onError: (_) => _sessionClosed = true,
+    );
+    client.done.then(
+      (_) => _clientClosed = true,
+      onError: (_) => _clientClosed = true,
+    );
+  }
 
   final SSHClient client;
   final SSHSession session;
+  bool _sessionClosed = false;
+  bool _clientClosed = false;
+
+  bool get isAlive => !_sessionClosed && !_clientClosed && !client.isClosed;
+  int? get exitCode => session.exitCode;
 
   Stream<Uint8List> get stdout => session.stdout;
   Stream<Uint8List> get stderr => session.stderr;
@@ -85,6 +99,8 @@ class SshEngine {
     this.onVerifyUnknownHostKey,
     this.onHostKeyChanged,
   });
+
+  static const Duration defaultKeepAliveInterval = Duration(seconds: 10);
 
   final CredentialStore credentials;
   HostKeyPromptHandler? onVerifyUnknownHostKey;
@@ -194,7 +210,7 @@ class SshEngine {
       socket,
       username: username,
       identities: identities.isEmpty ? null : identities,
-      keepAliveInterval: const Duration(seconds: 15),
+      keepAliveInterval: defaultKeepAliveInterval,
       handshakeTimeout: timeout,
       authTimeout: const Duration(seconds: 15),
       onVerifyHostKey: (String type, Uint8List fingerprintBytes) async {
@@ -324,6 +340,7 @@ class SshEngine {
     if (inv.platform.isEmpty) {
       throw const RemoteFailure(
         'No session list returned. You can still connect via SSH.',
+        temporary: true,
       );
     }
     return inv;

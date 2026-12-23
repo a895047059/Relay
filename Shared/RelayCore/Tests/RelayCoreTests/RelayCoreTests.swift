@@ -251,6 +251,42 @@ final class RelayCoreTests: XCTestCase {
             let expected = try XCTUnwrap(item["expectedBlocked"] as? Bool)
             XCTAssertEqual(RelayRecoveryRules.isAuthFailureBlocked(tail: tail), expected)
         }
+        let expectedSSHOptions = try XCTUnwrap(golden["sshOptions"] as? [String])
+        XCTAssertEqual(RelaySSHCommands.sshOptions, expectedSSHOptions)
+
+        let transientCases = try XCTUnwrap(golden["transientDisconnectOutput"] as? [[String: Any]])
+        for item in transientCases {
+            let tail = try XCTUnwrap(item["tail"] as? String)
+            let expected = try XCTUnwrap(item["expected"] as? Bool)
+            XCTAssertEqual(RelayRecoveryRules.isTransientDisconnectOutput(tail), expected, "tail=\(tail)")
+        }
+
+        let reconnectCases = try XCTUnwrap(golden["recoveryShouldReconnect"] as? [[String: Any]])
+        for item in reconnectCases {
+            let exitCode = (item["exitCode"] as? NSNumber)?.int32Value
+            let tail = try XCTUnwrap(item["tail"] as? String)
+            let hasInstanceID = try XCTUnwrap(item["hasInstanceID"] as? Bool)
+            let isPersistent = try XCTUnwrap(item["isPersistent"] as? Bool)
+            let expected = try XCTUnwrap(item["expected"] as? Bool)
+            XCTAssertEqual(
+                RelayRecoveryRules.shouldReconnect(
+                    exitCode: exitCode,
+                    tail: tail,
+                    hasInstanceID: hasInstanceID,
+                    isPersistent: isPersistent
+                ),
+                expected,
+                "exitCode=\(String(describing: exitCode)) tail=\(tail)"
+            )
+        }
+
+        let delayCases = try XCTUnwrap(golden["recoveryRetryDelays"] as? [[String: Any]])
+        XCTAssertEqual(RelayRecoveryRules.steadyRetryDelay, 60)
+        for item in delayCases {
+            let attempt = try XCTUnwrap(item["attempt"] as? Int)
+            let expectedDelay = try XCTUnwrap(item["expectedDelay"] as? Int)
+            XCTAssertEqual(RelayRecoveryRules.retryDelay(forAttempt: attempt), expectedDelay, "attempt=\(attempt)")
+        }
     }
 
     func testThemesAndLocalizationResources() throws {

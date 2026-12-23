@@ -224,4 +224,39 @@ final class WorkspaceTests:XCTestCase {
         XCTAssertEqual(result["ZMX:work"]?.lines,["hello preview"])
         ok.stop()
     }
+
+    @MainActor func testActivateDisconnectedPersistentTabWithoutRecoveryAutoNegotiatesUnlessAuthBlocked() throws {
+        let suite=UUID().uuidString
+        let store=try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer {store.removePersistentDomain(forName:suite)}
+        let m=Workspace(store:store)
+        let h=Host(id:"nat",name:"NAT",group:"SSH",address:"8.137.52.224")
+        m.hosts=[h];m.selected=h
+
+        let normal=m.makeConsole(h,RemoteSession(kind:.tmux,name:"main",instance:"10-20-$0"),create:false,codex:false)
+        let blocked=m.makeConsole(h,RemoteSession(kind:.zmx,name:"auth",instance:"30-40"),create:false,codex:false)
+        let plain=m.makeConsole(h,RemoteSession(kind:.plain,name:"SSH"),create:false,codex:false)
+        normal.ended=true;normal.disconnected=true
+        blocked.ended=true;blocked.disconnected=true;blocked.authBlocked=true
+        plain.ended=true;plain.disconnected=true
+        m.consoles=[normal,blocked,plain]
+        defer { for c in m.consoles { c.stop() } }
+
+        // Without recovery service, activating a disconnected persistent tab auto-negotiates immediately.
+        m.activate(normal)
+        let replaced=try XCTUnwrap(m.active)
+        XCTAssertFalse(replaced === normal)
+        XCTAssertTrue(replaced.autoNegotiated)
+        XCTAssertTrue(m.consoles[0] === replaced)
+
+        // authBlocked tab must NOT auto-negotiate on activate.
+        m.activate(blocked)
+        XCTAssertTrue(m.active === blocked)
+        XCTAssertTrue(m.consoles[1] === blocked)
+
+        // Plain SSH tab must NOT auto-negotiate on activate.
+        m.activate(plain)
+        XCTAssertTrue(m.active === plain)
+        XCTAssertTrue(m.consoles[2] === plain)
+    }
 }

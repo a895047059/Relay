@@ -78,20 +78,41 @@ final class RelayAppStore {
     var globalErrorMessage: String?
 
     // MARK: - Network & Lifecycle Recovery
+    nonisolated static let steadyKeepAliveIntervalSeconds: Int = RelayRecoveryRules.steadyRetryDelay
+    nonisolated static let foregroundRecoveryDebounceSeconds: TimeInterval = TimeInterval(RelayRecoveryRules.foregroundWakeDebounceSeconds)
+
+    private struct RecoveryTaskEntry {
+        let id: UUID
+        let task: Task<Void, Never>
+        var sleeping: Bool
+    }
+
     var isNetworkSatisfied: Bool = true
     var lastBackgroundedAt: Date?
+    @ObservationIgnored private let retryDelays: [Int]
+    @ObservationIgnored private let steadyProbeIntervalSeconds: Int
+    @ObservationIgnored private let foregroundDebounceSeconds: TimeInterval
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private let monitorQueue = DispatchQueue(label: "com.lyq.relay.network")
-    @ObservationIgnored private var recoveryTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var recoveryTasks: [String: RecoveryTaskEntry] = [:]
+    @ObservationIgnored private var lastForegroundRecoveryAt: [String: Date] = [:]
+    @ObservationIgnored var probeInventoryOverride: (@Sendable (IOSHostProfile) async throws -> RelayInventory)?
+    @ObservationIgnored var startPTYOverride: ((MobileSessionInstance, IOSHostProfile, Bool, Bool) -> Void)?
 
     init(
         defaults: UserDefaults = .standard,
         vault: KeychainVault = KeychainVault(),
-        startMonitoring: Bool = true
+        startMonitoring: Bool = true,
+        retryDelays: [Int] = RelayRecoveryRules.defaultRetryDelays,
+        steadyProbeIntervalSeconds: Int = RelayAppStore.steadyKeepAliveIntervalSeconds,
+        foregroundDebounceSeconds: TimeInterval = RelayAppStore.foregroundRecoveryDebounceSeconds
     ) {
         self.defaults = defaults
         self.vault = vault
         self.knownHosts = KnownHostStore(defaults: defaults)
+        self.retryDelays = retryDelays
+        self.steadyProbeIntervalSeconds = steadyProbeIntervalSeconds
+        self.foregroundDebounceSeconds = foregroundDebounceSeconds
 
         loadPreferences()
         loadHosts()
@@ -104,6 +125,57 @@ final class RelayAppStore {
         if startMonitoring {
             startNetworkMonitor()
         }
+    }
+
+    nonisolated static func nextRetryDelaySeconds(
+        attempts: Int,
+        delays: [Int] = RelayRecoveryRules.defaultRetryDelays,
+        steadyInterval: Int = steadyKeepAliveIntervalSeconds
+    ) -> Int {
+        if delays == RelayRecoveryRules.defaultRetryDelays && steadyInterval == RelayRecoveryRules.steadyRetryDelay {
+            return RelayRecoveryRules.retryDelay(forAttempt: attempts)
+        }
+        let index = max(0, attempts)
+        return index < delays.count ? delays[index] : max(0, steadyInterval)
+    }
+
+    nonisolated static func hasAbnormalDisconnectMarker(in text: String) -> Bool {
+        RelayRecoveryRules.isTransientDisconnectOutput(text)
+    }
+
+    nonisolated static func isUnexpectedDisconnect(
+        kind: RelaySessionKind,
+        needsNegotiation: Bool,
+        hasInstanceID: Bool,
+        exitCode: Int32?,
+        tail: String
+    ) -> Bool {
+        guard !needsNegotiation else { return false }
+        return RelayRecoveryRules.shouldReconnect(
+            exitCode: exitCode,
+            tail: tail,
+            hasInstanceID: hasInstanceID,
+            isPersistent: kind != .plain
+        )
+    }
+
+    nonisolated static func isAuthOrHostKeyFailure(errorText: String, error: Error? = nil) -> Bool {
+        if RelayRecoveryRules.isAuthFailureBlocked(tail: errorText) {
+            return true
+        }
+        let lower = errorText.lowercased()
+        if lower.contains("host key") || lower.contains("authentication failed") || lower.contains("missing credentials") {
+            return true
+        }
+        if let sshErr = error as? RelaySSHError {
+            switch sshErr {
+            case .hostKeyRejected, .hostKeyMismatch, .missingCredentials, .invalidPrivateKey:
+                return true
+            default:
+                break
+            }
+        }
+        return false
     }
 
     // MARK: - Computed Properties
@@ -281,7 +353,16 @@ final class RelayAppStore {
             }
         }
         if let idx = hosts.firstIndex(where: { $0.id == updated.id }) {
+            let previousDestination = hosts[idx].destinationKey
             hosts[idx] = updated
+            if previousDestination != updated.destinationKey {
+                recoveryTasks[updated.id]?.task.cancel()
+                recoveryTasks.removeValue(forKey: updated.id)
+                for s in sessions where s.hostID == updated.id && s.hostDestination != updated.destinationKey {
+                    s.retryPending = false
+                    s.reconnectAttempts = 0
+                }
+            }
         } else {
             hosts.append(updated)
         }
@@ -296,8 +377,9 @@ final class RelayAppStore {
         if let secretID = profile.passwordSecretID {
             try? vault.deleteSecret(account: secretID)
         }
-        recoveryTasks[profile.id]?.cancel()
+        recoveryTasks[profile.id]?.task.cancel()
         recoveryTasks.removeValue(forKey: profile.id)
+        lastForegroundRecoveryAt.removeValue(forKey: profile.id)
         for s in sessions where s.hostID == profile.id {
             s.connectionGeneration &+= 1
             s.connectTask?.cancel()
@@ -485,13 +567,18 @@ final class RelayAppStore {
         defer { probingHostIDs.remove(host.id) }
 
         do {
-            let auth = try await resolveAuth(for: host)
             let previous = inventories[host.id]
-            let fresh = try await RelaySSHEngine.probeInventory(
-                host: host,
-                auth: auth,
-                hostKeyEvaluator: makeHostKeyEvaluator()
-            )
+            let fresh: RelayInventory
+            if let probeOverride = probeInventoryOverride {
+                fresh = try await probeOverride(host)
+            } else {
+                let auth = try await resolveAuth(for: host)
+                fresh = try await RelaySSHEngine.probeInventory(
+                    host: host,
+                    auth: auth,
+                    hostKeyEvaluator: makeHostKeyEvaluator()
+                )
+            }
             inventories[host.id] = fresh.preservingOrder(of: previous)
             if let idx = hosts.firstIndex(where: { $0.id == host.id }) {
                 hosts[idx].lastConnectedAt = Date()
@@ -510,12 +597,24 @@ final class RelayAppStore {
     ) {
         let id = "\(host.id)::\(session.id)"
         if let existing = sessions.first(where: { $0.id == id }) {
-            existing.markViewed()
-            activeSessionID = existing.id
-            if case .disconnected = existing.state {
+            let shouldForceReconnect: Bool
+            if case .ended = existing.state {
+                shouldForceReconnect = true
+            } else {
+                shouldForceReconnect = existing.authBlocked
+                    || existing.needsNegotiation
+                    || isAuthOrHostKeyBlocked(existing)
+            }
+            if shouldForceReconnect {
+                existing.hostName = host.name
+                existing.hostDestination = host.destinationKey
+                existing.session = session
+                existing.scrollbackBuffer.removeAll(keepingCapacity: false)
+                existing.markViewed()
+                activeSessionID = existing.id
                 reconnect(existing)
-            } else if case .ended = existing.state {
-                reconnect(existing)
+            } else {
+                openOrActivateSession(existing)
             }
             return
         }
@@ -550,12 +649,83 @@ final class RelayAppStore {
         openSession(host: host, session: session, create: kind != .plain, resuming: false)
     }
 
+    func openOrActivateSession(_ instance: MobileSessionInstance) {
+        instance.markViewed()
+        activeSessionID = instance.id
+        reconnectOnEnter(instance.id)
+    }
+
+    @discardableResult
+    func reconnectOnEnter(_ sessionID: String) -> Bool {
+        guard let instance = sessions.first(where: { $0.id == sessionID }),
+              !instance.isDemo,
+              let host = hosts.first(where: { $0.id == instance.hostID }),
+              host.destinationKey == instance.hostDestination else {
+            return false
+        }
+        if instance.needsNegotiation {
+            instance.retryPending = false
+            return false
+        }
+        if isAuthOrHostKeyBlocked(instance) {
+            instance.authBlocked = true
+            instance.retryPending = false
+            return false
+        }
+
+        if instance.state.isLive {
+            if instance.isTransportAlive {
+                return false
+            }
+            // Zombie ".connected" session detected when entering terminal view -> tear down & reconnect immediately.
+            instance.connectionGeneration &+= 1
+            instance.ptyChannel?.close()
+            instance.ptyChannel = nil
+            instance.state = .disconnected(reason: tr("Connection dropped. Reconnecting…"))
+        } else if case .connecting = instance.state {
+            return false
+        }
+
+        let needsRecover: Bool
+        switch instance.state {
+        case .disconnected, .reconnecting:
+            needsRecover = true
+        case .ended, .connecting, .connected:
+            needsRecover = false
+        }
+        guard needsRecover else { return false }
+
+        instance.manuallyDisconnected = false
+        instance.reconnectAttempts = 0
+        // Clear any stale NWPathMonitor offline state when user explicitly enters a session.
+        if !isNetworkSatisfied {
+            isNetworkSatisfied = true
+        }
+
+        if instance.session.kind == .plain {
+            reconnect(instance)
+            return true
+        }
+
+        instance.retryPending = true
+        if let existing = recoveryTasks[instance.hostID], existing.sleeping {
+            existing.task.cancel()
+            recoveryTasks.removeValue(forKey: instance.hostID)
+        }
+        scheduleAutoReconnect(for: instance.hostID, immediate: true)
+        return true
+    }
+
     func reconnect(_ instance: MobileSessionInstance) {
         guard !instance.isDemo else {
             instance.state = .connected
             return
         }
         guard let host = hosts.first(where: { $0.id == instance.hostID }) else { return }
+        instance.hostDestination = host.destinationKey
+        instance.authBlocked = false
+        instance.manuallyDisconnected = false
+        instance.retryPending = false
         instance.reconnectAttempts = 0
         instance.needsNegotiation = false
         startPTY(for: instance, host: host, create: false, resuming: instance.session.hasInstanceID)
@@ -567,21 +737,28 @@ final class RelayAppStore {
         instance.connectTask = nil
         instance.ptyChannel?.close()
         instance.ptyChannel = nil
+        instance.manuallyDisconnected = true
+        instance.retryPending = false
+        instance.reconnectAttempts = 0
         if !instance.isDemo {
             instance.state = .disconnected(reason: tr("Disconnected"))
         }
+        cancelRecoveryIfIdle(for: instance.hostID)
     }
 
     func closeLocalSession(_ instance: MobileSessionInstance) {
+        let hostID = instance.hostID
         instance.connectionGeneration &+= 1
         instance.connectTask?.cancel()
         instance.connectTask = nil
         instance.ptyChannel?.close()
         instance.ptyChannel = nil
+        instance.retryPending = false
         if activeSessionID == instance.id {
             activeSessionID = nil
         }
         sessions.removeAll { $0.id == instance.id }
+        cancelRecoveryIfIdle(for: hostID)
     }
 
     func deleteRemoteSession(_ instance: MobileSessionInstance) async {
@@ -622,6 +799,12 @@ final class RelayAppStore {
 
         instance.state = .connecting
         instance.mismatchSeen = false
+        instance.manuallyDisconnected = false
+
+        if let startPTYOverride {
+            startPTYOverride(instance, host, create, resuming)
+            return
+        }
 
         let command: String?
         if instance.session.kind == .plain {
@@ -680,6 +863,8 @@ final class RelayAppStore {
                 instance.connectTask = nil
                 instance.state = .connected
                 instance.reconnectAttempts = 0
+                instance.retryPending = false
+                instance.authBlocked = false
                 if let idx = self.hosts.firstIndex(where: { $0.id == host.id }) {
                     self.hosts[idx].lastConnectedAt = Date()
                     self.persistHosts()
@@ -687,7 +872,16 @@ final class RelayAppStore {
             } catch {
                 guard !Task.isCancelled, instance.connectionGeneration == generation else { return }
                 instance.connectTask = nil
-                instance.state = .disconnected(reason: error.localizedDescription)
+                let errText = error.localizedDescription
+                instance.state = .disconnected(reason: errText)
+                if Self.isAuthOrHostKeyFailure(errorText: errText, error: error) {
+                    instance.authBlocked = true
+                    instance.retryPending = false
+                    instance.reconnectAttempts = 0
+                } else if instance.session.kind != .plain && !instance.manuallyDisconnected {
+                    instance.retryPending = true
+                    self.scheduleAutoReconnect(for: instance.hostID)
+                }
             }
         }
     }
@@ -717,38 +911,45 @@ final class RelayAppStore {
             }
         }
 
-        if RelayRecoveryRules.isUnexpectedDisconnect(
+        let tail = String(decoding: instance.scrollbackBuffer.suffix(2048), as: UTF8.self)
+        if instance.session.kind != .plain && code32 != 0 && RelayRecoveryRules.isAuthFailureBlocked(tail: tail) {
+            instance.authBlocked = true
+            instance.retryPending = false
+            instance.reconnectAttempts = 0
+            instance.state = .disconnected(reason: tr("Sign-in failed. Check the username, password or key, or connect directly."))
+            return
+        }
+        if Self.isUnexpectedDisconnect(
+            kind: instance.session.kind,
             needsNegotiation: instance.needsNegotiation,
             hasInstanceID: instance.session.hasInstanceID,
-            exitCode: code32
+            exitCode: code32,
+            tail: tail
         ) {
-            let tail = String(decoding: instance.scrollbackBuffer.suffix(2048), as: UTF8.self)
-            if RelayRecoveryRules.isAuthFailureBlocked(tail: tail) {
-                instance.state = .disconnected(reason: tr("Sign-in failed. Check the username, password or key, or connect directly."))
-                return
-            }
+            instance.manuallyDisconnected = false
+            instance.retryPending = true
             instance.state = .disconnected(reason: tr("Connection dropped. Reconnecting…"))
             scheduleAutoReconnect(for: instance.hostID)
         } else {
+            instance.retryPending = false
             instance.state = .ended
         }
     }
 
     // MARK: - ScenePhase & Network Recovery
 
-    func handleScenePhaseChange(_ newPhase: ScenePhase) {
+    func handleScenePhaseChange(_ newPhase: ScenePhase, now: Date = Date()) {
         switch newPhase {
-        case .background:
-            lastBackgroundedAt = Date()
-        case .active:
-            guard let backgroundedAt = lastBackgroundedAt else { return }
-            let elapsed = Date().timeIntervalSince(backgroundedAt)
-            lastBackgroundedAt = nil
-            // If app was suspended > 3 seconds, check live/disconnected non-demo sessions and recover seamlessly.
-            if elapsed > 3 {
-                triggerForegroundRecovery()
+        case .background, .inactive:
+            if lastBackgroundedAt == nil {
+                lastBackgroundedAt = now
             }
-        default:
+        case .active:
+            guard lastBackgroundedAt != nil else { return }
+            lastBackgroundedAt = nil
+            // Trigger debounced (5s per host) foreground recovery for disconnected and zombie sessions.
+            triggerForegroundRecovery(now: now, bypassDebounce: false)
+        @unknown default:
             break
         }
     }
@@ -761,113 +962,294 @@ final class RelayAppStore {
                 let wasOffline = !self.isNetworkSatisfied
                 self.isNetworkSatisfied = satisfied
                 if wasOffline && satisfied {
-                    self.triggerForegroundRecovery()
+                    self.triggerForegroundRecovery(bypassDebounce: true)
                 }
             }
         }
         pathMonitor.start(queue: monitorQueue)
     }
 
-    func triggerForegroundRecovery() {
-        guard isNetworkSatisfied else { return }
+    func triggerForegroundRecovery(now: Date = Date(), bypassDebounce: Bool = false) {
+        // Clear any stale NWPathMonitor offline state when the app actively returns to foreground (matches macOS appBecameActive).
+        if !isNetworkSatisfied {
+            isNetworkSatisfied = true
+        }
 
-        // 1. Detect zombie ".connected" sessions whose underlying TCP/SSH channel died while suspended in background.
+        // 1. Detect zombie ".connected" sessions whose underlying TCP/SSH channel died while suspended in background,
+        //    and collect all disconnected/waiting persistent sessions for immediate probe recovery.
         var affectedHostIDs = Set<String>()
         var liveProbeHostIDs = Set<String>()
+        var plainZombieSessions: [MobileSessionInstance] = []
+
         for s in sessions where !s.isDemo {
+            guard let host = hosts.first(where: { $0.id == s.hostID }),
+                  host.destinationKey == s.hostDestination else {
+                s.retryPending = false
+                s.reconnectAttempts = 0
+                continue
+            }
+            if s.needsNegotiation {
+                s.retryPending = false
+                continue
+            }
+            if isAuthOrHostKeyBlocked(s) {
+                s.authBlocked = true
+                s.retryPending = false
+                continue
+            }
+            if s.manuallyDisconnected {
+                continue
+            }
+
             if s.state.isLive {
-                if s.ptyChannel?.isConnectionAlive != true {
+                if !s.isTransportAlive {
                     s.connectionGeneration &+= 1
                     s.ptyChannel?.close()
                     s.ptyChannel = nil
                     s.reconnectAttempts = 0
                     s.state = .disconnected(reason: tr("Connection dropped. Reconnecting…"))
-                    affectedHostIDs.insert(s.hostID)
+                    if s.session.kind == .plain {
+                        plainZombieSessions.append(s)
+                    } else {
+                        s.retryPending = true
+                        affectedHostIDs.insert(s.hostID)
+                    }
                 } else {
                     liveProbeHostIDs.insert(s.hostID)
                 }
-            } else {
-                s.reconnectAttempts = 0
-                affectedHostIDs.insert(s.hostID)
+            } else if s.session.kind != .plain {
+                let recoverableState: Bool
+                switch s.state {
+                case .disconnected, .reconnecting:
+                    recoverableState = true
+                case .connecting, .connected, .ended:
+                    recoverableState = s.retryPending
+                }
+                if recoverableState {
+                    s.reconnectAttempts = 0
+                    s.retryPending = true
+                    affectedHostIDs.insert(s.hostID)
+                }
             }
         }
 
         for hostID in affectedHostIDs {
+            if !bypassDebounce,
+               let last = lastForegroundRecoveryAt[hostID],
+               now.timeIntervalSince(last) < foregroundDebounceSeconds {
+                continue
+            }
+            lastForegroundRecoveryAt[hostID] = now
+            if let existing = recoveryTasks[hostID], existing.sleeping {
+                existing.task.cancel()
+                recoveryTasks.removeValue(forKey: hostID)
+            }
             scheduleAutoReconnect(for: hostID, immediate: true)
+        }
+
+        for zombie in plainZombieSessions {
+            if !bypassDebounce,
+               let last = lastForegroundRecoveryAt[zombie.hostID],
+               now.timeIntervalSince(last) < foregroundDebounceSeconds {
+                continue
+            }
+            lastForegroundRecoveryAt[zombie.hostID] = now
+            reconnect(zombie)
         }
 
         // 2. Actively probe hosts that still report ".connected" after returning from background to verify liveness.
         for hostID in liveProbeHostIDs where !affectedHostIDs.contains(hostID) {
+            if !bypassDebounce,
+               let last = lastForegroundRecoveryAt[hostID],
+               now.timeIntervalSince(last) < foregroundDebounceSeconds {
+                continue
+            }
+            lastForegroundRecoveryAt[hostID] = now
             guard let host = hosts.first(where: { $0.id == hostID }) else { continue }
+            let expectedDestination = host.destinationKey
             Task { [weak self] in
                 guard let self else { return }
                 await self.probeHost(host)
-                // If probe revealed dead TCP sockets on any still-marked-connected session, trigger reconnect.
-                let needsRecovery = self.sessions.contains {
-                    $0.hostID == hostID && !$0.isDemo && ($0.ptyChannel?.isConnectionAlive != true)
+                guard let currentHost = self.hosts.first(where: { $0.id == hostID }),
+                      currentHost.destinationKey == expectedDestination else {
+                    return
                 }
-                if needsRecovery {
+                // Only inspect sessions that are STILL nominally `.connected` (`state.isLive`) on the same destination,
+                // never mutating `.connecting` or `.ended` sessions.
+                let deadLiveSessions = self.sessions.filter { s in
+                    s.hostID == hostID
+                        && !s.isDemo
+                        && s.session.kind != .plain
+                        && s.state.isLive
+                        && s.hostDestination == expectedDestination
+                        && !s.isTransportAlive
+                        && !s.needsNegotiation
+                        && !s.manuallyDisconnected
+                        && !self.isAuthOrHostKeyBlocked(s)
+                }
+                if !deadLiveSessions.isEmpty {
+                    for s in deadLiveSessions {
+                        s.connectionGeneration &+= 1
+                        s.ptyChannel?.close()
+                        s.ptyChannel = nil
+                        s.reconnectAttempts = 0
+                        s.retryPending = true
+                        s.state = .disconnected(reason: self.tr("Connection dropped. Reconnecting…"))
+                    }
                     self.scheduleAutoReconnect(for: hostID, immediate: true)
                 }
             }
         }
     }
 
-    private func scheduleAutoReconnect(for hostID: String, immediate: Bool = false) {
+    private func isAuthOrHostKeyBlocked(_ instance: MobileSessionInstance) -> Bool {
+        if instance.authBlocked { return true }
+        if case .disconnected(let reason) = instance.state,
+           let reason,
+           Self.isAuthOrHostKeyFailure(errorText: reason) {
+            return true
+        }
+        let tail = String(decoding: instance.scrollbackBuffer.suffix(2048), as: UTF8.self)
+        return RelayRecoveryRules.isAuthFailureBlocked(tail: tail)
+    }
+
+    private func eligibleRecoverySessions(for hostID: String) -> [MobileSessionInstance] {
+        guard let host = hosts.first(where: { $0.id == hostID }) else {
+            for s in sessions where s.hostID == hostID && s.retryPending {
+                s.retryPending = false
+                s.reconnectAttempts = 0
+            }
+            return []
+        }
+        var eligible: [MobileSessionInstance] = []
+        for s in sessions where s.hostID == hostID && !s.isDemo && s.session.kind != .plain && !s.state.isLive && s.retryPending {
+            if s.needsNegotiation || s.manuallyDisconnected || isAuthOrHostKeyBlocked(s) || s.hostDestination != host.destinationKey {
+                s.retryPending = false
+                s.reconnectAttempts = 0
+                if s.needsNegotiation {
+                s.retryPending = false
+                continue
+            }
+            if isAuthOrHostKeyBlocked(s) {
+                    s.authBlocked = true
+                }
+                continue
+            }
+            eligible.append(s)
+        }
+        return eligible
+    }
+
+    private func cancelRecoveryIfIdle(for hostID: String) {
+        if eligibleRecoverySessions(for: hostID).isEmpty {
+            recoveryTasks[hostID]?.task.cancel()
+            recoveryTasks.removeValue(forKey: hostID)
+        }
+    }
+
+    func scheduleAutoReconnect(for hostID: String, immediate: Bool = false) {
         guard isNetworkSatisfied else { return }
-        recoveryTasks[hostID]?.cancel()
-        recoveryTasks[hostID] = Task { [weak self] in
-            guard let self else { return }
-            let delays = RelayRecoveryRules.defaultRetryDelays
-            let hostSessions = self.sessions.filter { $0.hostID == hostID && !$0.isDemo && !$0.state.isLive }
-            guard let minAttempt = hostSessions.map(\.reconnectAttempts).min(),
-                  minAttempt < delays.count,
-                  let host = self.hosts.first(where: { $0.id == hostID }) else {
+        if let existing = recoveryTasks[hostID] {
+            if immediate && existing.sleeping {
+                existing.task.cancel()
+                recoveryTasks.removeValue(forKey: hostID)
+            } else {
                 return
             }
-            let waitSeconds = immediate ? 0 : delays[minAttempt]
+        }
+        let initialBatch = eligibleRecoverySessions(for: hostID)
+        guard let minAttempt = initialBatch.map(\.reconnectAttempts).min(),
+              hosts.contains(where: { $0.id == hostID }) else {
+            return
+        }
+        let waitSeconds = immediate
+            ? 0
+            : Self.nextRetryDelaySeconds(
+                attempts: minAttempt,
+                delays: retryDelays,
+                steadyInterval: steadyProbeIntervalSeconds
+            )
+        let token = UUID()
+        let task = Task { [weak self] in
             if waitSeconds > 0 {
                 try? await Task.sleep(for: .seconds(waitSeconds))
-                guard !Task.isCancelled else { return }
             }
-            let currentBatch = self.sessions.filter { $0.hostID == hostID && !$0.isDemo && !$0.state.isLive }
+            guard let self, !Task.isCancelled, self.recoveryTasks[hostID]?.id == token else { return }
+            self.recoveryTasks[hostID]?.sleeping = false
+
+            defer {
+                if self.recoveryTasks[hostID]?.id == token {
+                    self.recoveryTasks.removeValue(forKey: hostID)
+                    if !self.eligibleRecoverySessions(for: hostID).isEmpty {
+                        self.scheduleAutoReconnect(for: hostID, immediate: false)
+                    }
+                }
+            }
+
+            guard let host = self.hosts.first(where: { $0.id == hostID }) else {
+                _ = self.eligibleRecoverySessions(for: hostID)
+                return
+            }
+            let currentBatch = self.eligibleRecoverySessions(for: hostID)
             guard !currentBatch.isEmpty else { return }
+            let batchIDs = Set(currentBatch.map(\.id))
+
             for s in currentBatch {
                 s.reconnectAttempts += 1
                 s.state = .reconnecting(attempt: s.reconnectAttempts)
             }
             do {
-                let auth = try await self.resolveAuth(for: host)
-                let fresh = try await RelaySSHEngine.probeInventory(
-                    host: host,
-                    auth: auth,
-                    hostKeyEvaluator: self.makeHostKeyEvaluator()
-                )
-                guard !Task.isCancelled else { return }
+                let fresh: RelayInventory
+                if let probeOverride = self.probeInventoryOverride {
+                    fresh = try await probeOverride(host)
+                } else {
+                    let auth = try await self.resolveAuth(for: host)
+                    fresh = try await RelaySSHEngine.probeInventory(
+                        host: host,
+                        auth: auth,
+                        hostKeyEvaluator: self.makeHostKeyEvaluator()
+                    )
+                }
+                guard !Task.isCancelled,
+                      self.hosts.first(where: { $0.id == hostID })?.destinationKey == host.destinationKey else {
+                    return
+                }
                 self.inventories[host.id] = fresh.preservingOrder(of: self.inventories[host.id])
-                for s in currentBatch where self.sessions.contains(where: { $0.id == s.id }) {
-                    if let live = fresh.entries.first(where: { $0.id == s.session.id }) {
+                // Resume ALL currently eligible sessions for this host (including sessions that dropped while the probe was in flight).
+                let allEligible = self.eligibleRecoverySessions(for: hostID)
+                for s in allEligible {
+                    let matched = (s.session.hasInstanceID
+                        ? fresh.entries.first(where: { $0.id == s.session.id && $0.instance == s.session.instance })
+                        : nil)
+                        ?? fresh.entries.first(where: { $0.id == s.session.id && $0.hasInstanceID })
+                        ?? fresh.entries.first(where: { $0.id == s.session.id })
+                    if let live = matched {
                         s.session = live
+                        s.retryPending = false
                         self.startPTY(for: s, host: host, create: false, resuming: live.hasInstanceID)
                     } else {
-                        self.startPTY(for: s, host: host, create: false, resuming: false)
+                        // Never auto-recreate a missing remote session; hand off to explicit user negotiation.
+                        s.needsNegotiation = true
+                        s.retryPending = false
+                        s.reconnectAttempts = 0
+                        s.state = .disconnected(reason: self.tr("The original session ended or was replaced. Check the server."))
                     }
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                for s in currentBatch {
-                    s.state = .disconnected(reason: error.localizedDescription)
-                }
-                // Continue stepping through defaultRetryDelays [2, 5, 15, 30, 60] unless auth failed or attempts exhausted.
                 let errText = error.localizedDescription
-                let authBlocked = RelayRecoveryRules.isAuthFailureBlocked(tail: errText)
-                    || (error is RelaySSHError && "\(error)".contains("hostKey"))
-                let remaining = currentBatch.map(\.reconnectAttempts).min() ?? delays.count
-                if !authBlocked && remaining < delays.count {
-                    self.scheduleAutoReconnect(for: hostID, immediate: false)
+                let authBlocked = Self.isAuthOrHostKeyFailure(errorText: errText, error: error)
+                for s in self.sessions where batchIDs.contains(s.id) {
+                    s.state = .disconnected(reason: errText)
+                    if authBlocked {
+                        s.authBlocked = true
+                        s.retryPending = false
+                        s.reconnectAttempts = 0
+                    }
                 }
             }
         }
+        recoveryTasks[hostID] = RecoveryTaskEntry(id: token, task: task, sleeping: waitSeconds > 0)
     }
 
     // MARK: - Persistence

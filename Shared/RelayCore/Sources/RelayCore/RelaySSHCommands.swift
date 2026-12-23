@@ -13,8 +13,9 @@ public enum RelaySSHCommands: Sendable {
 
     public static let sshOptions = [
         "-o", "ConnectTimeout=8",
-        "-o", "ServerAliveInterval=15",
-        "-o", "ServerAliveCountMax=3",
+        "-o", "TCPKeepAlive=yes",
+        "-o", "ServerAliveInterval=10",
+        "-o", "ServerAliveCountMax=6",
         "-o", "RemoteCommand=none"
     ]
 

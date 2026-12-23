@@ -83,10 +83,26 @@ import os
     var onSessionChange:(()->Void)?
     var onNeedsNegotiation:(()->Void)?
     var disconnected=false
+    var authBlocked=false
     var needsNegotiation=false
     var autoNegotiated=false
     var reconnectAttempts=0
     @Published var retryPending=false
+    static let transientDisconnectMarkers = [
+        "closed by remote host",
+        "Broken pipe",
+        "Connection reset",
+        "Connection timed out",
+        "Operation timed out",
+        "Connection refused",
+        "No route to host",
+        "Network is unreachable",
+        "kex_exchange_identification"
+    ]
+    static func hasTransientDisconnectOutput(_ text:String)->Bool {
+        let lower=text.lowercased()
+        return transientDisconnectMarkers.contains { lower.contains($0.lowercased()) }
+    }
     var onChange: (() -> Void)?
     private let negotiatedConnection:Bool
     let mismatchNonce:String?
@@ -400,7 +416,16 @@ import os
         if resuming && resumeIdentityMismatch && !autoNegotiated && exitCode == 1 && item.kind != .plain {
             needsNegotiation=true
         }
-        disconnected = !needsNegotiation && item.hasInstanceID && (exitCode==255 || exitCode==nil)
+        if !isLocal && item.kind != .plain && !needsNegotiation && exitCode != 0 {
+            if exitCode == 255 || exitCode == nil || exitCode == 129 || exitCode == 130 {
+                disconnected = true
+            } else {
+                let tail=terminal.visibleTailNonEmptyText(limit:12).joined(separator:" ")
+                disconnected = Self.hasTransientDisconnectOutput(tail)
+            }
+        } else {
+            disconnected = false
+        }
         finishActivity(exited:true);ended=true;connected=false;question=false;onChange?()
         onSessionChange?()
         if needsNegotiation { onNeedsNegotiation?() }
@@ -408,7 +433,7 @@ import os
     func processFailedToStart(source:TerminalView,error:LocalProcessError) {
         guard !ended else {return}
         if isLocal {info=tr("Could not start the local shell. Check your account’s login shell.")}
-        disconnected=item.hasInstanceID
+        disconnected = !isLocal && item.kind != .plain
         finishActivity(exited:true);ended=true;onChange?()
         onSessionChange?()
     }

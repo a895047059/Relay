@@ -24,8 +24,18 @@ enum RelaySSHError: LocalizedError {
     case hostKeyMismatch(expected: String, actual: String)
     case commandFailed(exitCode: Int, stderr: String)
     case commandTimedOut(Int)
+    case emptyInventory
     case connectionClosed
     case invalidHost
+
+    var isTemporary: Bool {
+        switch self {
+        case .commandTimedOut, .emptyInventory, .connectionClosed:
+            return true
+        case .missingCredentials, .invalidPrivateKey, .hostKeyRejected, .hostKeyMismatch, .commandFailed, .invalidHost:
+            return false
+        }
+    }
 
     var errorDescription: String? {
         switch self {
@@ -38,6 +48,8 @@ enum RelaySSHError: LocalizedError {
             return stderr.isEmpty ? "Remote command failed (exit \(code))." : stderr
         case .commandTimedOut(let seconds):
             return "Remote command timed out after \(seconds)s."
+        case .emptyInventory:
+            return "No session list returned. You can still connect via SSH."
         case .connectionClosed: return "SSH connection closed."
         case .invalidHost: return "Invalid host address or port."
         }
@@ -49,8 +61,11 @@ enum ResolvedSSHAuth: Sendable {
     case privateKey(username: String, pem: String, passphrase: String?)
 }
 
-/// Active interactive PTY channel backed by Citadel with strictly FIFO-ordered writes.
+    /// Active interactive PTY channel backed by Citadel with strictly FIFO-ordered writes.
 final class SSHPTYSession: @unchecked Sendable {
+    static let keepAliveIntervalSeconds: Int = RelaySSHEngine.keepAliveIntervalSeconds
+    static let keepAliveInterval: Duration = .seconds(keepAliveIntervalSeconds)
+
     let id = UUID()
     private let client: SSHClient
     private let lock = NSLock()
@@ -59,7 +74,10 @@ final class SSHPTYSession: @unchecked Sendable {
     private var readerTask: Task<Void, Never>?
     private var senderTask: Task<Void, Never>?
     private var keepAliveTask: Task<Void, Never>?
+    private var onCloseCallback: (@Sendable (Int?) -> Void)?
     private var closed = false
+    private var explicitClose = false
+    private var closeNotified = false
 
     var isConnectionAlive: Bool {
         lock.withLock { !closed } && client.isConnected
@@ -87,14 +105,26 @@ final class SSHPTYSession: @unchecked Sendable {
         )
 
         let (sendStream, continuation) = AsyncStream<Data>.makeStream()
-        lock.withLock { self.sendContinuation = continuation }
+        lock.withLock {
+            self.sendContinuation = continuation
+            self.onCloseCallback = onClose
+        }
 
-        readerTask = Task { [weak self] in
+        client.onDisconnect { [weak self] in
+            self?.handleUnexpectedTransportDrop()
+        }
+
+        let newReaderTask = Task { [weak self] in
             guard let self else { return }
             var exitCode: Int?
             do {
                 try await self.client.withPTY(request) { inbound, outbound in
-                    self.lock.withLock { self.writer = outbound }
+                    let active = self.lock.withLock { () -> Bool in
+                        guard !self.closed else { return false }
+                        self.writer = outbound
+                        return true
+                    }
+                    guard active else { return }
 
                     // Single serial consumer guarantees strict FIFO ordering of keystrokes & pasted bytes.
                     let writerTask = Task {
@@ -105,8 +135,23 @@ final class SSHPTYSession: @unchecked Sendable {
                             try? await outbound.write(buffer)
                         }
                     }
-                    self.lock.withLock { self.senderTask = writerTask }
-                    defer { writerTask.cancel() }
+                    let storedWriter = self.lock.withLock { () -> Bool in
+                        guard !self.closed else { return false }
+                        self.senderTask = writerTask
+                        return true
+                    }
+                    if !storedWriter {
+                        writerTask.cancel()
+                        return
+                    }
+                    defer {
+                        self.lock.withLock {
+                            if self.senderTask == writerTask {
+                                self.senderTask = nil
+                            }
+                        }
+                        writerTask.cancel()
+                    }
 
                     if let initialCommand, !initialCommand.isEmpty {
                         // Execute Relay's connect/resume script inside the login shell so PATH/profile apply.
@@ -123,38 +168,37 @@ final class SSHPTYSession: @unchecked Sendable {
                         }
                     }
                 }
-                exitCode = 0
+                // Only treat normal stream completion as clean exit 0 if the underlying SSH transport is still active.
+                exitCode = self.client.isConnected ? 0 : nil
             } catch let failed as SSHClient.CommandFailed {
                 exitCode = failed.exitCode
             } catch {
                 exitCode = nil
             }
-            let wasExplicitlyClosed = self.lock.withLock { () -> Bool in
-                let alreadyClosed = self.closed
-                self.writer = nil
-                self.closed = true
-                self.sendContinuation?.finish()
-                self.sendContinuation = nil
-                return alreadyClosed
-            }
-            self.senderTask?.cancel()
-            self.keepAliveTask?.cancel()
-            try? await self.client.close()
-            if !wasExplicitlyClosed {
-                onClose(exitCode)
-            }
+            self.finishSession(explicit: false, exitCode: exitCode)
         }
 
-        // Periodic SSH connection health ping so stale mobile NAT connections are detected quickly.
-        keepAliveTask = Task { [weak self] in
+        // Periodic 10s SSH connection health monitor paired with client.onDisconnect immediate drop detection.
+        let newKeepAliveTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(20))
-                guard let self else { break }
+                try? await Task.sleep(for: Self.keepAliveInterval)
+                guard let self, !Task.isCancelled else { break }
                 if !self.client.isConnected {
-                    self.close()
+                    self.handleUnexpectedTransportDrop()
                     break
                 }
             }
+        }
+
+        let storedTasks = lock.withLock { () -> Bool in
+            guard !closed else { return false }
+            self.readerTask = newReaderTask
+            self.keepAliveTask = newKeepAliveTask
+            return true
+        }
+        if !storedTasks {
+            newReaderTask.cancel()
+            newKeepAliveTask.cancel()
         }
     }
 
@@ -175,21 +219,56 @@ final class SSHPTYSession: @unchecked Sendable {
     }
 
     func close() {
-        let shouldClose = lock.withLock { () -> Bool in
-            if closed { return false }
+        finishSession(explicit: true, exitCode: nil)
+    }
+
+    private func handleUnexpectedTransportDrop() {
+        finishSession(explicit: false, exitCode: nil)
+    }
+
+    private func finishSession(explicit: Bool, exitCode: Int?) {
+        let (shouldTeardown, reader, sender, keepAlive, callback): (
+            Bool,
+            Task<Void, Never>?,
+            Task<Void, Never>?,
+            Task<Void, Never>?,
+            (@Sendable (Int?) -> Void)?
+        ) = lock.withLock {
+            if explicit {
+                explicitClose = true
+            }
+            let firstClose = !closed
             closed = true
             writer = nil
             sendContinuation?.finish()
             sendContinuation = nil
-            return true
+
+            let r = readerTask
+            let s = senderTask
+            let k = keepAliveTask
+            readerTask = nil
+            senderTask = nil
+            keepAliveTask = nil
+
+            let notify: (@Sendable (Int?) -> Void)?
+            if !explicitClose && !closeNotified {
+                closeNotified = true
+                notify = onCloseCallback
+            } else {
+                notify = nil
+            }
+            onCloseCallback = nil
+            return (firstClose, r, s, k, notify)
         }
-        guard shouldClose else { return }
-        readerTask?.cancel()
-        senderTask?.cancel()
-        keepAliveTask?.cancel()
-        Task {
-            try? await client.close()
+        reader?.cancel()
+        sender?.cancel()
+        keepAlive?.cancel()
+        if shouldTeardown {
+            Task {
+                try? await client.close()
+            }
         }
+        callback?(exitCode)
     }
 }
 
@@ -237,6 +316,8 @@ final class TOFUHostKeyDelegate: NIOSSHClientServerAuthenticationDelegate, @unch
 
 /// Pure Swift in-process SSH engine backed by Citadel (swift-nio-ssh).
 enum RelaySSHEngine {
+    static let keepAliveIntervalSeconds: Int = 10
+
     static func buildAuthentication(_ auth: ResolvedSSHAuth) throws -> SSHAuthenticationMethod {
         switch auth {
         case .password(let username, let password):
@@ -289,6 +370,7 @@ enum RelaySSHEngine {
         )
         settings.algorithms = .all
         settings.connectTimeout = .seconds(12)
+        // Always initialize NIOSSH handlers inside Citadel's EventLoop channelInitializer via connect(to:).
         return try await SSHClient.connect(to: settings)
     }
 
@@ -355,6 +437,14 @@ enum RelaySSHEngine {
         }
     }
 
+    static func parseProbeInventory(_ raw: String) throws -> RelayInventory {
+        let inventory = RelayInventory(raw)
+        guard !inventory.platform.isEmpty else {
+            throw RelaySSHError.emptyInventory
+        }
+        return inventory
+    }
+
     static func probeInventory(
         host: IOSHostProfile,
         auth: ResolvedSSHAuth,
@@ -368,7 +458,7 @@ enum RelaySSHEngine {
             hostKeyEvaluator: hostKeyEvaluator
         )
         let raw = String(decoding: data, as: UTF8.self)
-        return RelayInventory(raw)
+        return try parseProbeInventory(raw)
     }
 
     static func openPTY(

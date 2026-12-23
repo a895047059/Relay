@@ -63,7 +63,7 @@ Parses OpenSSH config lines with:
   export PATH="$HOME/.local/share/relay/bin:$HOME/.local/bin:$HOME/.local/share/ghostty-ssh/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; 
   ```
 - Standard SSH options:
-  `["-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-o", "RemoteCommand=none"]`
+  `["-o", "ConnectTimeout=8", "-o", "TCPKeepAlive=yes", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=6", "-o", "RemoteCommand=none"]`
 
 ### 2.3 Remote Probe (`SSH.probe`)
 Remote probe script (executed over non-interactive SSH):
@@ -280,10 +280,15 @@ Lowercased path extension:
 ## 7. Session Recovery & Activity State Machine (`SessionRecovery` / `SessionActivity`)
 
 ### 7.1 Recovery States & Transitions
-- **Backoff schedule**: `[2, 5, 15, 30, 60]` seconds, coalesced by `host.id` (multiple tabs on one host share one read-only `SSH.probe`).
+- **Two-tier backoff & steady keepalive schedule**:
+  - Fast backoff delays: `[2, 5, 15, 30, 60]` seconds, coalesced by `host.id` (multiple tabs on one host share one read-only `SSH.probe`).
+  - Steady-state low-frequency probing: once `attempt >= defaultRetryDelays.count`, recovery **never permanently gives up**; it continues lightweight coalesced probes at `steadyRetryDelay = 60` seconds (`retryPending` stays `true`) until the session resumes, the host destination changes, auth fails, or the user closes the tab.
+  - Empty / platform-less probe responses (e.g. relay/NAT transient drop) are classified as `temporary = true` and MUST NOT terminate auto-reconnect.
 - **Process termination (`exitCode`)**:
   - `resuming && resumeIdentityMismatch && !autoNegotiated && exitCode == 1 && kind != .plain` → `needsNegotiation = true`, `disconnected = false`.
-  - Otherwise `disconnected = !needsNegotiation && hasInstanceID && (exitCode == 255 || exitCode == nil)`.
+  - Otherwise for persistent non-local sessions (`!isLocal && kind != .plain && !needsNegotiation && exitCode != 0`): mark `disconnected = true` when `exitCode` is `nil`, `255`, `129`, or `130`, OR when the last 12 non-empty terminal rows contain a transient disconnect marker (case-insensitive):
+    - `"closed by remote host"`, `"Broken pipe"`, `"Connection reset"`, `"Connection timed out"`, `"Operation timed out"`, `"Connection refused"`, `"No route to host"`, `"Network is unreachable"`, `"kex_exchange_identification"`.
+    - This applies even if `instance` has not finished syncing yet (`instance.isEmpty`).
   - Clean exit (`exitCode == 0`) or non-persistent `.plain` SSH → neither `disconnected` nor `retryPending`.
 - **Auth / Host-Key Failure Guard**:
   - Inspect last 12 non-empty visible terminal rows. If they contain any of:
@@ -291,11 +296,13 @@ Lowercased path extension:
     - `"Host key verification"`
     - `"IDENTIFICATION HAS CHANGED"`
     - `"Too many authentication failures"`
-  - Do **NOT** schedule auto-retry (`retryPending = false`, `reconnectAttempts = 0`).
-- **Network Return / Wake**:
-  - Resets `reconnectAttempts = 0`, marks disconnected tabs `retryPending = true`, cancels any sleeping backoff timer for their `host.id`, and triggers an immediate probe.
+  - Mark `authBlocked = true` and do **NOT** schedule auto-retry (`retryPending = false`, `reconnectAttempts = 0`). Entering the tab or returning the app to foreground MUST NOT retry while `authBlocked == true`.
+- **Network Return / Wake / Enter Tab / App Foreground**:
+  - **Network return / system wake**: resets `reconnectAttempts = 0`, marks non-`authBlocked` disconnected persistent tabs `retryPending = true`, cancels any sleeping timer for their `host.id`, and triggers an immediate probe.
+  - **Enter disconnected tab (`reconnectOnEnter`)**: immediately resets `reconnectAttempts = 0`, marks `retryPending = true`, clears stale offline suspension if needed, cancels any sleeping timer for `host.id`, and triggers an immediate probe.
+  - **App foreground (`appBecameActive`)**: debounced at `5` seconds per `host.id`; cancels sleeping timers and immediately probes all non-`authBlocked` disconnected persistent tabs.
 - **Probe Match Policy**:
-  - Prefer exact `id == tab.id && instance == tab.instance`, then same `id` with valid `hasInstanceID`.
+  - When `hasInstanceID` is true, prefer exact `id == tab.id && instance == tab.instance`, then same `id` with valid `hasInstanceID`. When `instance` is empty, match `id == tab.id && hasInstanceID`.
   - If absent → transition to `needsNegotiation = true`, `disconnected = false`, `retryPending = false` (never auto-recreate).
 - **Snapshot Persistence**:
   - Storage key `openSessions.v2` (migrating from `updateSessions.v1`).

@@ -81,11 +81,12 @@ class _PendingRetry {
   }
 }
 
-/// 100% parity implementation of macOS Relay 1.8.7 `SessionRecovery.swift`:
+/// 100% parity implementation of macOS Relay `SessionRecovery.swift`:
 /// - Lossy snapshot persistence (`openSessions.v2`)
 /// - Auth/host-key failure guard (does not hammer server when credentials fail)
-/// - Shared per-host probe with backoff `[2, 5, 15, 30, 60]`
-/// - `networkReturned()` cancels sleeping backoff and triggers immediate reconnect
+/// - Shared per-host probe with fast backoff `[2, 5, 15, 30, 60]` followed by endless 60s steady keepalive probing
+/// - `reconnectOnEnter()` interrupts sleeping backoff and immediately reconnects when user enters a session
+/// - `foregroundResumed()` (5s per-host debounce) & `networkReturned()` interrupt sleeping backoff immediately
 class SessionRecoveryEngine {
   SessionRecoveryEngine({
     required this.storage,
@@ -98,9 +99,14 @@ class SessionRecoveryEngine {
     required this.onNeedsNegotiation,
     required this.onTabUpdated,
     this.delays = defaultDelays,
-  });
+    this.steadyProbeSeconds = defaultSteadyProbeSeconds,
+    this.foregroundDebounce = defaultForegroundDebounce,
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now;
 
   static const List<int> defaultDelays = [2, 5, 15, 30, 60];
+  static const int defaultSteadyProbeSeconds = 60;
+  static const Duration defaultForegroundDebounce = Duration(seconds: 5);
 
   static const List<String> authFailurePatterns = [
     'Permission denied',
@@ -108,6 +114,21 @@ class SessionRecoveryEngine {
     'IDENTIFICATION HAS CHANGED',
     'Too many authentication failures',
   ];
+
+  static const List<String> transientDisconnectPatterns = [
+    'closed by remote host',
+    'Broken pipe',
+    'Connection reset',
+    'Connection timed out',
+    'Operation timed out',
+    'Connection refused',
+    'No route to host',
+    'Network is unreachable',
+    'kex_exchange_identification',
+  ];
+
+  static const List<String> abnormalDisconnectPatterns =
+      transientDisconnectPatterns;
 
   final RecoveryStorage storage;
   final int buildNumber;
@@ -123,8 +144,12 @@ class SessionRecoveryEngine {
   final void Function(RecoverableTabState tab) onNeedsNegotiation;
   final void Function(RecoverableTabState tab) onTabUpdated;
   final List<int> delays;
+  final int steadyProbeSeconds;
+  final Duration foregroundDebounce;
+  final DateTime Function() _clock;
 
   final Map<String, _PendingRetry> _pending = {};
+  final Map<String, DateTime> _lastForegroundProbeAt = {};
   List<PersistedSessionTab> _unavailable = [];
   bool _suspended = false;
   bool _writable = true;
@@ -135,6 +160,64 @@ class SessionRecoveryEngine {
 
   static bool isAuthOrHostKeyFailure(String tailText) {
     return authFailurePatterns.any(tailText.contains);
+  }
+
+  static bool isTransientDisconnectOutput(String text) {
+    final lower = text.toLowerCase();
+    return transientDisconnectPatterns
+        .any((pattern) => lower.contains(pattern.toLowerCase()));
+  }
+
+  static bool hasAbnormalDisconnectSignature(String text) =>
+      isTransientDisconnectOutput(text);
+
+  static bool shouldReconnect({
+    int? exitCode,
+    required String tail,
+    required bool hasInstanceId,
+    required bool isPersistent,
+  }) {
+    if (!isPersistent) return false;
+    if (exitCode == 0) return false;
+    if (isAuthOrHostKeyFailure(tail)) return false;
+    if (exitCode == null ||
+        exitCode == 255 ||
+        exitCode == 129 ||
+        exitCode == 130) {
+      return true;
+    }
+    return isTransientDisconnectOutput(tail);
+  }
+
+  static bool isUnexpectedDisconnect({
+    required SessionKind kind,
+    required bool needsNegotiation,
+    required bool hasInstanceId,
+    int? exitCode,
+    String tailText = '',
+  }) {
+    if (needsNegotiation) return false;
+    return shouldReconnect(
+      exitCode: exitCode,
+      tail: tailText,
+      hasInstanceId: hasInstanceId,
+      isPersistent: kind != SessionKind.plain,
+    );
+  }
+
+  static int retryDelayForAttempt(int attempt) {
+    final index = attempt < 0 ? 0 : attempt;
+    return index < defaultDelays.length
+        ? defaultDelays[index]
+        : defaultSteadyProbeSeconds;
+  }
+
+  int delayForAttempt(int attempts) {
+    final index = attempts < 0 ? 0 : attempts;
+    if (index < delays.length) {
+      return delays[index];
+    }
+    return steadyProbeSeconds < 0 ? 0 : steadyProbeSeconds;
   }
 
   /// Loads persisted tabs at startup. Returns tabs that match currently known hosts
@@ -203,7 +286,8 @@ class SessionRecoveryEngine {
   Future<void> onTabChanged(RecoverableTabState tab) async {
     await save();
     if (!tab.disconnected) return;
-    if (isAuthOrHostKeyFailure(tab.tailText)) {
+    if (isAuthOrHostKeyFailure(tab.tailText) ||
+        isAuthOrHostKeyFailure(tab.info)) {
       tab.reconnectAttempts = 0;
       tab.retryPending = false;
       onTabUpdated(tab);
@@ -222,21 +306,96 @@ class SessionRecoveryEngine {
     }
   }
 
-  /// Interrupts any sleeping backoff timer and probes immediately when network returns
-  /// or app resumes from background.
-  void networkReturned() {
-    if (_suspended) return;
-    final hostIds = <String>{};
+  /// Interrupts sleeping backoff and immediately probes when the user enters a
+  /// disconnected or waiting-to-reconnect persistent session (unless auth/host-key blocked).
+  bool reconnectOnEnter(String tabId) {
+    // Clear stale offline flag when user explicitly enters a session.
+    if (_suspended) {
+      _suspended = false;
+    }
+    RecoverableTabState? target;
     for (final tab in getTabs()) {
+      if (tab.id == tabId) {
+        target = tab;
+        break;
+      }
+    }
+    if (target == null) return false;
+    if (target.session.kind == SessionKind.plain) return false;
+    if (!target.disconnected && !target.retryPending) return false;
+    if (isAuthOrHostKeyFailure(target.tailText) ||
+        isAuthOrHostKeyFailure(target.info)) {
+      target.reconnectAttempts = 0;
+      target.retryPending = false;
+      onTabUpdated(target);
+      return false;
+    }
+
+    final hosts = getHosts();
+    RelayHost? current;
+    for (final h in hosts) {
+      if (h.id == target.host.id) {
+        current = h;
+        break;
+      }
+    }
+    if (current == null ||
+        !current.sameDestination(target.host) ||
+        current.custom != target.host.custom) {
+      target.reconnectAttempts = 0;
+      target.retryPending = false;
+      onTabUpdated(target);
+      return false;
+    }
+
+    target.ended = true;
+    target.disconnected = true;
+    target.reconnectAttempts = 0;
+    target.retryPending = true;
+    onTabUpdated(target);
+
+    final hostId = target.host.id;
+    final existing = _pending[hostId];
+    if (existing != null && existing.sleeping) {
+      existing.cancel();
+      _pending.remove(hostId);
+    }
+    _schedule(hostId, immediate: true);
+    return true;
+  }
+
+  /// Triggered on app foreground resume with per-host 5s debounce.
+  /// Clears stale offline flag, resets backoff, interrupts sleeping probes, and triggers immediate recovery.
+  void foregroundResumed({bool force = false}) {
+    if (_suspended) {
+      _suspended = false;
+    }
+    final now = _clock();
+    final tabsByHost = <String, List<RecoverableTabState>>{};
+    for (final tab in getTabs()) {
+      if (tab.session.kind == SessionKind.plain) continue;
       if (tab.ended && tab.disconnected) {
-        if (isAuthOrHostKeyFailure(tab.tailText)) continue;
+        if (isAuthOrHostKeyFailure(tab.tailText) ||
+            isAuthOrHostKeyFailure(tab.info)) {
+          continue;
+        }
+        tabsByHost.putIfAbsent(tab.host.id, () => []).add(tab);
+      }
+    }
+    for (final entry in tabsByHost.entries) {
+      final hostId = entry.key;
+      if (!force) {
+        final last = _lastForegroundProbeAt[hostId];
+        if (last != null && now.difference(last) < foregroundDebounce) {
+          continue;
+        }
+      }
+      _lastForegroundProbeAt[hostId] = now;
+      for (final tab in entry.value) {
         tab.reconnectAttempts = 0;
         tab.retryPending = true;
         onTabUpdated(tab);
-        hostIds.add(tab.host.id);
       }
-    }
-    for (final hostId in hostIds) {
       final existing = _pending[hostId];
       if (existing != null && existing.sleeping) {
         existing.cancel();
@@ -244,6 +403,11 @@ class SessionRecoveryEngine {
       }
       _schedule(hostId, immediate: true);
     }
+  }
+
+  /// Interrupts any sleeping backoff timer and probes immediately when network returns.
+  void networkReturned() {
+    foregroundResumed(force: true);
   }
 
   List<RecoverableTabState> _waitingForHost(String hostId) {
@@ -292,16 +456,9 @@ class SessionRecoveryEngine {
     final minAttempts = waiting
         .map((t) => t.reconnectAttempts)
         .reduce((a, b) => a < b ? a : b);
-    if (minAttempts >= delays.length) {
-      for (final tab in waiting) {
-        tab.retryPending = false;
-        onTabUpdated(tab);
-      }
-      return;
-    }
 
     final token = ++_tokenSeq;
-    final delaySec = immediate ? 0 : delays[minAttempts];
+    final delaySec = immediate ? 0 : delayForAttempt(minAttempts);
     final entry = _PendingRetry(token: token, sleeping: delaySec > 0);
     _pending[hostId] = entry;
 
@@ -311,6 +468,7 @@ class SessionRecoveryEngine {
       try {
         final batch = _waitingForHost(hostId);
         if (_suspended || batch.isEmpty) return;
+        final batchIds = batch.map((t) => t.id).toSet();
         final current = getHosts().cast<RelayHost?>().firstWhere(
               (h) => h?.id == hostId,
               orElse: () => null,
@@ -318,19 +476,21 @@ class SessionRecoveryEngine {
         if (current == null) return;
         for (final tab in batch) {
           tab.reconnectAttempts += 1;
+          onTabUpdated(tab);
         }
         try {
           final inventory = await inspectHost(current);
           if (entry.cancelled) return;
           final stillWaiting = _waitingForHost(hostId);
           for (final tab in stillWaiting) {
-            if (!batch.contains(tab)) continue;
             RemoteSession? matched;
-            for (final candidate in inventory.entries) {
-              if (candidate.id == tab.session.id &&
-                  candidate.instance == tab.session.instance) {
-                matched = candidate;
-                break;
+            if (tab.session.hasInstanceId) {
+              for (final candidate in inventory.entries) {
+                if (candidate.id == tab.session.id &&
+                    candidate.instance == tab.session.instance) {
+                  matched = candidate;
+                  break;
+                }
               }
             }
             matched ??= inventory.entries.cast<RemoteSession?>().firstWhere(
@@ -338,6 +498,11 @@ class SessionRecoveryEngine {
                       candidate != null &&
                       candidate.id == tab.session.id &&
                       candidate.hasInstanceId,
+                  orElse: () => null,
+                );
+            matched ??= inventory.entries.cast<RemoteSession?>().firstWhere(
+                  (candidate) =>
+                      candidate != null && candidate.id == tab.session.id,
                   orElse: () => null,
                 );
             if (matched == null) {
@@ -352,19 +517,22 @@ class SessionRecoveryEngine {
             } else {
               tab.session = tab.session.copyWith(instance: matched.instance);
               tab.retryPending = false;
+              onTabUpdated(tab);
               await onResumeSession(tab, current, matched);
               await save();
             }
           }
         } catch (err) {
           if (entry.cancelled) return;
-          final isTemp = err is RemoteFailure && err.temporary;
-          if (!isTemp) {
+          final errText = err.toString();
+          final isPermanentBlock = isAuthOrHostKeyFailure(errText) ||
+              (err is RemoteFailure && !err.temporary);
+          if (isPermanentBlock) {
             for (final tab in _waitingForHost(hostId)) {
-              if (!batch.contains(tab)) continue;
+              if (!batchIds.contains(tab.id)) continue;
               tab.retryPending = false;
               tab.reconnectAttempts = 0;
-              tab.info = err.toString();
+              tab.info = errText;
               onTabUpdated(tab);
             }
           }

@@ -200,6 +200,9 @@ public enum RelaySessionActivity: String, Equatable, Codable, Sendable {
 
 public enum RelayRecoveryRules: Sendable {
     public static let defaultRetryDelays: [Int] = [2, 5, 15, 30, 60]
+    public static let steadyRetryDelay: Int = 60
+    public static let foregroundWakeDebounceSeconds: Int = 5
+
     public static let authFailureMarkers: [String] = [
         "Permission denied",
         "Host key verification",
@@ -207,8 +210,30 @@ public enum RelayRecoveryRules: Sendable {
         "Too many authentication failures"
     ]
 
+    public static let transientDisconnectMarkers: [String] = [
+        "closed by remote host",
+        "Broken pipe",
+        "Connection reset",
+        "Connection timed out",
+        "Operation timed out",
+        "Connection refused",
+        "No route to host",
+        "Network is unreachable",
+        "kex_exchange_identification"
+    ]
+
+    public static func retryDelay(forAttempt attempt: Int) -> Int {
+        let index = max(0, attempt)
+        return index < defaultRetryDelays.count ? defaultRetryDelays[index] : steadyRetryDelay
+    }
+
     public static func isAuthFailureBlocked(tail: String) -> Bool {
         authFailureMarkers.contains(where: tail.contains)
+    }
+
+    public static func isTransientDisconnectOutput(_ tail: String) -> Bool {
+        let lower = tail.lowercased()
+        return transientDisconnectMarkers.contains { lower.contains($0.lowercased()) }
     }
 
     public static func makeMismatchNonce() -> String {
@@ -228,6 +253,22 @@ public enum RelayRecoveryRules: Sendable {
         kind: RelaySessionKind
     ) -> Bool {
         resuming && mismatchSeen && !autoNegotiated && exitCode == 1 && kind != .plain
+    }
+
+    public static func shouldReconnect(
+        exitCode: Int32?,
+        tail: String,
+        hasInstanceID: Bool,
+        isPersistent: Bool
+    ) -> Bool {
+        guard isPersistent else { return false }
+        guard exitCode != 0 else { return false }
+        if isAuthFailureBlocked(tail: tail) { return false }
+        _ = hasInstanceID
+        if exitCode == nil || exitCode == 255 || exitCode == 129 || exitCode == 130 {
+            return true
+        }
+        return isTransientDisconnectOutput(tail)
     }
 
     public static func isUnexpectedDisconnect(

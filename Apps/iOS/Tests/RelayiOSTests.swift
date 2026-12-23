@@ -1,3 +1,4 @@
+import Darwin
 import RelayCore
 import XCTest
 @testable import Relay
@@ -315,5 +316,592 @@ final class RelayiOSTests: XCTestCase {
         // Current generation 2 callback SHOULD transition state.
         store.handlePTYClosed(instance: instance, generation: 2, exitCode: 0, resuming: false)
         XCTAssertEqual(instance.state, .ended)
+    }
+
+    // MARK: - 11. Strong KeepAlive, Steady Probing, Enter-to-Reconnect & Foreground Recovery
+
+    private final class AtomicCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage = 0
+
+        var value: Int {
+            lock.withLock { storage }
+        }
+
+        @discardableResult
+        func increment() -> Int {
+            lock.withLock {
+                storage += 1
+                return storage
+            }
+        }
+    }
+
+    func testKeepAliveIntervalAndSteadyBackoffSchedule() {
+        XCTAssertEqual(RelaySSHEngine.keepAliveIntervalSeconds, 10)
+        XCTAssertEqual(SSHPTYSession.keepAliveIntervalSeconds, 10)
+        XCTAssertEqual(RelayAppStore.steadyKeepAliveIntervalSeconds, 60)
+        XCTAssertEqual(RelayAppStore.foregroundRecoveryDebounceSeconds, 5)
+
+        // Fast backoff [2, 5, 15, 30, 60] followed by endless 60s steady probes
+        XCTAssertEqual(RelayAppStore.nextRetryDelaySeconds(attempts: 0), 2)
+        XCTAssertEqual(RelayAppStore.nextRetryDelaySeconds(attempts: 1), 5)
+        XCTAssertEqual(RelayAppStore.nextRetryDelaySeconds(attempts: 2), 15)
+        XCTAssertEqual(RelayAppStore.nextRetryDelaySeconds(attempts: 3), 30)
+        XCTAssertEqual(RelayAppStore.nextRetryDelaySeconds(attempts: 4), 60)
+        XCTAssertEqual(RelayAppStore.nextRetryDelaySeconds(attempts: 5), 60)
+        XCTAssertEqual(RelayAppStore.nextRetryDelaySeconds(attempts: 99), 60)
+    }
+
+    func testAbnormalDisconnectMarkersAndNoInstanceRecoveryDetection() {
+        // Persistent session without instance ID still recovers on unexpected drop (exit 255 / nil)
+        XCTAssertTrue(
+            RelayAppStore.isUnexpectedDisconnect(
+                kind: .zmx,
+                needsNegotiation: false,
+                hasInstanceID: false,
+                exitCode: nil,
+                tail: ""
+            )
+        )
+        XCTAssertTrue(
+            RelayAppStore.isUnexpectedDisconnect(
+                kind: .tmux,
+                needsNegotiation: false,
+                hasInstanceID: false,
+                exitCode: 255,
+                tail: ""
+            )
+        )
+        // Abnormal disconnect signatures in terminal tail recover on non-zero exit codes (matching RelayCore)
+        for sample in [
+            "Connection to 10.0.0.1 closed by remote host.",
+            "client_loop: send disconnect: Broken pipe",
+            "Read from socket failed: Connection reset by peer",
+            "ssh: connect to host 10.0.0.1 port 22: Operation timed out",
+            "ssh: connect to host 10.0.0.1 port 22: Connection refused",
+            "ssh: connect to host 10.0.0.1 port 22: No route to host",
+            "ssh: connect to host 10.0.0.1 port 22: Network is unreachable",
+            "kex_exchange_identification: Connection closed by remote host"
+        ] {
+            XCTAssertTrue(
+                RelayAppStore.isUnexpectedDisconnect(
+                    kind: .zmx,
+                    needsNegotiation: false,
+                    hasInstanceID: false,
+                    exitCode: 1,
+                    tail: sample
+                ),
+                "Expected abnormal disconnect detection for: \(sample)"
+            )
+        }
+        // Signals 129 (SIGHUP) & 130 (SIGINT) also recover for persistent sessions
+        XCTAssertTrue(
+            RelayAppStore.isUnexpectedDisconnect(
+                kind: .tmux,
+                needsNegotiation: false,
+                hasInstanceID: false,
+                exitCode: 129,
+                tail: ""
+            )
+        )
+        // Clean exit 0 does NOT auto-reconnect (even if old buffer had text)
+        XCTAssertFalse(
+            RelayAppStore.isUnexpectedDisconnect(
+                kind: .zmx,
+                needsNegotiation: false,
+                hasInstanceID: true,
+                exitCode: 0,
+                tail: "Connection to 10.0.0.1 closed by remote host."
+            )
+        )
+        // Auth failure does NOT auto-reconnect
+        XCTAssertFalse(
+            RelayAppStore.isUnexpectedDisconnect(
+                kind: .zmx,
+                needsNegotiation: false,
+                hasInstanceID: true,
+                exitCode: 255,
+                tail: "Permission denied (publickey)."
+            )
+        )
+        // Plain SSH does not auto-probe
+        XCTAssertFalse(
+            RelayAppStore.isUnexpectedDisconnect(
+                kind: .plain,
+                needsNegotiation: false,
+                hasInstanceID: false,
+                exitCode: 255,
+                tail: "Broken pipe"
+            )
+        )
+    }
+
+    @MainActor
+    func testSteadyProbingContinuesAfterFastBackoffExhaustedUntilServerRecovers() async throws {
+        let store = RelayAppStore(
+            defaults: testDefaults,
+            startMonitoring: false,
+            retryDelays: [0, 0],
+            steadyProbeIntervalSeconds: 0
+        )
+        let host = IOSHostProfile(name: "Prod", address: "10.0.0.50", port: 22, user: "root")
+        store.saveHost(host)
+
+        let session = RelaySession(kind: .zmx, name: "work", instance: "")
+        let instance = MobileSessionInstance(host: host, session: session)
+        instance.connectionGeneration = 1
+        instance.state = .connected
+        store.sessions = [instance]
+
+        let probeCount = AtomicCounter()
+        var attachedResuming: Bool?
+
+        store.probeInventoryOverride = { _ in
+            let attempt = probeCount.increment()
+            // Fail first 3 attempts (exceeding the 2-element fast backoff -> proves steady probing continues!)
+            if attempt <= 3 {
+                throw RelaySSHError.commandTimedOut(5)
+            }
+            return RelayInventory(
+                platform: "linux-x86_64",
+                zmx: true,
+                tmux: true,
+                entries: [RelaySession(kind: .zmx, name: "work", instance: "900-1766500000")]
+            )
+        }
+        store.startPTYOverride = { inst, _, _, resuming in
+            attachedResuming = resuming
+            inst.state = .connected
+        }
+
+        // Simulate unexpected drop without instance ID + Broken pipe tail
+        instance.scrollbackBuffer = Data("client_loop: send disconnect: Broken pipe\n".utf8)
+        store.handlePTYClosed(instance: instance, generation: 1, exitCode: nil, resuming: false)
+
+        for _ in 0..<40 {
+            if instance.state == .connected { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        XCTAssertEqual(probeCount.value, 4, "Should continue probing past fast backoff exhaustion until server recovers")
+        XCTAssertEqual(instance.state, .connected)
+        XCTAssertEqual(instance.session.instance, "900-1766500000")
+        XCTAssertEqual(attachedResuming, true)
+    }
+
+    @MainActor
+    func testReconnectOnEnterInterruptsLongBackoffAndRespectsAuthBlock() async throws {
+        let store = RelayAppStore(
+            defaults: testDefaults,
+            startMonitoring: false,
+            retryDelays: [60],
+            steadyProbeIntervalSeconds: 60
+        )
+        let host = IOSHostProfile(name: "Edge", address: "10.0.0.60", port: 22, user: "deploy")
+        store.saveHost(host)
+
+        let session = RelaySession(kind: .tmux, name: "api", instance: "123-456-$0")
+        let instance = MobileSessionInstance(host: host, session: session)
+        instance.connectionGeneration = 1
+        instance.state = .connected
+        store.sessions = [instance]
+
+        let probeCount = AtomicCounter()
+        store.probeInventoryOverride = { _ in
+            probeCount.increment()
+            return RelayInventory(
+                platform: "linux-x86_64",
+                zmx: true,
+                tmux: true,
+                entries: [RelaySession(kind: .tmux, name: "api", instance: "123-456-$0")]
+            )
+        }
+        store.startPTYOverride = { inst, _, _, _ in
+            inst.state = .connected
+        }
+
+        // Drop session -> starts 60s sleep
+        store.handlePTYClosed(instance: instance, generation: 1, exitCode: 255, resuming: false)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(probeCount.value, 0, "Should still be sleeping on 60s backoff")
+
+        // User taps into the session -> MUST immediately interrupt sleep, reset attempts, and attach!
+        let triggered = store.reconnectOnEnter(instance.id)
+        XCTAssertTrue(triggered)
+
+        for _ in 0..<30 {
+            if instance.state == .connected { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(probeCount.value, 1)
+        XCTAssertEqual(instance.state, .connected)
+
+        // Auth-blocked session MUST NOT auto-reconnect on enter
+        let authSession = MobileSessionInstance(
+            host: host,
+            session: RelaySession(kind: .zmx, name: "locked", instance: "222-333")
+        )
+        authSession.state = .disconnected(reason: "Permission denied (publickey).")
+        authSession.authBlocked = true
+        store.sessions.append(authSession)
+        XCTAssertFalse(store.reconnectOnEnter(authSession.id))
+        XCTAssertEqual(probeCount.value, 1)
+    }
+
+    @MainActor
+    func testForegroundRecoveryDetectsZombieAndDebouncesSameHost() async throws {
+        let store = RelayAppStore(
+            defaults: testDefaults,
+            startMonitoring: false,
+            retryDelays: [60],
+            steadyProbeIntervalSeconds: 60,
+            foregroundDebounceSeconds: 5
+        )
+        let host = IOSHostProfile(name: "Core", address: "10.0.0.70", port: 22, user: "root")
+        store.saveHost(host)
+
+        let session = RelaySession(kind: .zmx, name: "agent", instance: "777-888")
+        let zombie = MobileSessionInstance(host: host, session: session)
+        zombie.state = .connected
+        zombie.livenessOverride = { false } // Nominally connected, underlying socket dead!
+        store.sessions = [zombie]
+
+        let probeCount = AtomicCounter()
+        store.probeInventoryOverride = { _ in
+            probeCount.increment()
+            throw RelaySSHError.commandTimedOut(5)
+        }
+
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        store.handleScenePhaseChange(.background, now: t0)
+        store.handleScenePhaseChange(.active, now: t0.addingTimeInterval(1))
+
+        for _ in 0..<20 {
+            if probeCount.value == 1 { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(probeCount.value, 1, "Zombie session should trigger immediate foreground probe")
+
+        // Second foreground transition 2 seconds later MUST be debounced (within 5s window)
+        store.handleScenePhaseChange(.background, now: t0.addingTimeInterval(2))
+        store.handleScenePhaseChange(.active, now: t0.addingTimeInterval(3))
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(probeCount.value, 1, "Same-host foreground recovery must be debounced within 5s")
+
+        // Third foreground transition 7 seconds later (outside 5s debounce) MUST trigger a fresh immediate probe
+        store.handleScenePhaseChange(.background, now: t0.addingTimeInterval(6))
+        store.handleScenePhaseChange(.active, now: t0.addingTimeInterval(7))
+        for _ in 0..<20 {
+            if probeCount.value == 2 { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(probeCount.value, 2, "Foreground recovery after 5s debounce window should fire")
+    }
+
+    // MARK: - 12. Strict-Reviewer Regression Tests (#87)
+
+    func testLoopbackSSHConnectDoesNotCrashWithNIOEventLoopAssertion() async throws {
+        // Bind an ephemeral loopback TCP server that immediately sends an SSH banner and closes.
+        let serverFD = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(serverFD, 0)
+        defer { Darwin.close(serverFD) }
+
+        var yes: Int32 = 1
+        Darwin.setsockopt(serverFD, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+
+        let bindResult = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.bind(serverFD, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        XCTAssertEqual(bindResult, 0)
+        XCTAssertEqual(Darwin.listen(serverFD, 1), 0)
+
+        var boundAddr = sockaddr_in()
+        var boundLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &boundAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.getsockname(serverFD, sockPtr, &boundLen)
+            }
+        }
+        let port = Int(UInt16(bigEndian: boundAddr.sin_port))
+        XCTAssertGreaterThan(port, 0)
+
+        let acceptTask = Task.detached {
+            var clientAddr = sockaddr_in()
+            var clientLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let clientFD = withUnsafeMutablePointer(to: &clientAddr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                    Darwin.accept(serverFD, sockPtr, &clientLen)
+                }
+            }
+            if clientFD >= 0 {
+                let banner = "SSH-2.0-RelayLoopbackTest\r\n"
+                _ = banner.withCString { cstr in
+                    Darwin.send(clientFD, cstr, strlen(cstr), 0)
+                }
+                Darwin.close(clientFD)
+            }
+        }
+        defer { acceptTask.cancel() }
+
+        let host = IOSHostProfile(name: "Loopback", address: "127.0.0.1", port: port, user: "tester", authMethod: .password)
+        do {
+            let client = try await RelaySSHEngine.connect(
+                host: host,
+                auth: .password(username: "tester", password: "secret"),
+                hostKeyEvaluator: { _, _, _, _ in false }
+            )
+            try? await client.close()
+            XCTFail("Expected handshake to fail when loopback test peer closes immediately")
+        } catch {
+            // Reached error path cleanly through Citadel's EventLoop channelInitializer with zero assertInEventLoop crash!
+            XCTAssertNotNil(error)
+        }
+    }
+
+    func testEmptyProbeInventoryThrowsTemporaryError() {
+        XCTAssertThrowsError(try RelaySSHEngine.parseProbeInventory("")) { error in
+            guard let sshError = error as? RelaySSHError,
+                  case .emptyInventory = sshError else {
+                XCTFail("Expected RelaySSHError.emptyInventory, got \(error)")
+                return
+            }
+            XCTAssertTrue(sshError.isTemporary)
+            XCTAssertFalse(RelayAppStore.isAuthOrHostKeyFailure(errorText: sshError.localizedDescription, error: sshError))
+        }
+    }
+
+    @MainActor
+    func testConcurrentDisconnectOnSameHostDuringInFlightProbeDoesNotLoseWakeup() async throws {
+        let store = RelayAppStore(
+            defaults: testDefaults,
+            startMonitoring: false,
+            retryDelays: [0],
+            steadyProbeIntervalSeconds: 0
+        )
+        let host = IOSHostProfile(name: "SharedHost", address: "10.0.0.80", port: 22, user: "root")
+        store.saveHost(host)
+
+        let s1 = MobileSessionInstance(host: host, session: RelaySession(kind: .zmx, name: "s1", instance: "100-1"))
+        let s2 = MobileSessionInstance(host: host, session: RelaySession(kind: .zmx, name: "s2", instance: "100-2"))
+        s1.connectionGeneration = 1
+        s2.connectionGeneration = 1
+        s1.state = .connected
+        s2.state = .connected
+        store.sessions = [s1, s2]
+
+        let probeEntered = AsyncStream<Void>.makeStream()
+        let allowProbeFinish = AsyncStream<Void>.makeStream()
+
+        store.probeInventoryOverride = { _ in
+            probeEntered.continuation.yield(())
+            for await _ in allowProbeFinish.stream { break }
+            return RelayInventory(
+                platform: "linux-x86_64",
+                zmx: true,
+                tmux: true,
+                entries: [
+                    RelaySession(kind: .zmx, name: "s1", instance: "100-1"),
+                    RelaySession(kind: .zmx, name: "s2", instance: "100-2")
+                ]
+            )
+        }
+        store.startPTYOverride = { inst, _, _, _ in
+            inst.state = .connected
+        }
+
+        // S1 disconnects -> starts in-flight probe
+        store.handlePTYClosed(instance: s1, generation: 1, exitCode: 255, resuming: false)
+        for await _ in probeEntered.stream { break }
+
+        // While S1's probe is still in flight, S2 disconnects on the same host!
+        store.handlePTYClosed(instance: s2, generation: 1, exitCode: 255, resuming: false)
+
+        // Release probe -> BOTH S1 and S2 must recover!
+        allowProbeFinish.continuation.yield(())
+        allowProbeFinish.continuation.finish()
+
+        for _ in 0..<40 {
+            if s1.state == .connected && s2.state == .connected { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(s1.state, .connected)
+        XCTAssertEqual(s2.state, .connected, "Concurrent disconnect S2 during S1 probe must not lose wakeup")
+    }
+
+    @MainActor
+    func testForegroundLiveProbeDoesNotKillConnectingOrEndedSessionsAndClearsStaleOffline() async throws {
+        let store = RelayAppStore(
+            defaults: testDefaults,
+            startMonitoring: false,
+            retryDelays: [60],
+            steadyProbeIntervalSeconds: 60,
+            foregroundDebounceSeconds: 5
+        )
+        let host = IOSHostProfile(name: "MixedHost", address: "10.0.0.81", port: 22, user: "root")
+        store.saveHost(host)
+
+        let live = MobileSessionInstance(host: host, session: RelaySession(kind: .zmx, name: "live", instance: "10-1"))
+        live.state = .connected
+        live.livenessOverride = { true }
+
+        let connecting = MobileSessionInstance(host: host, session: RelaySession(kind: .zmx, name: "booting", instance: "10-2"))
+        connecting.state = .connecting
+        connecting.livenessOverride = { false }
+
+        let ended = MobileSessionInstance(host: host, session: RelaySession(kind: .zmx, name: "done", instance: "10-3"))
+        ended.state = .ended
+        ended.livenessOverride = { false }
+
+        store.sessions = [live, connecting, ended]
+        store.isNetworkSatisfied = false // Stale offline flag from NWPathMonitor
+
+        let probeCount = AtomicCounter()
+        store.probeInventoryOverride = { _ in
+            probeCount.increment()
+            return RelayInventory(
+                platform: "linux-x86_64",
+                zmx: true,
+                entries: [RelaySession(kind: .zmx, name: "live", instance: "10-1")]
+            )
+        }
+
+        store.triggerForegroundRecovery(bypassDebounce: true)
+        for _ in 0..<25 {
+            if probeCount.value == 1 { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try await Task.sleep(for: .milliseconds(40))
+
+        XCTAssertTrue(store.isNetworkSatisfied, "Foreground recovery should clear stale offline state")
+        XCTAssertEqual(probeCount.value, 1)
+        XCTAssertEqual(live.state, .connected)
+        XCTAssertEqual(connecting.state, .connecting, "Live-probe recheck MUST NOT kill .connecting sessions")
+        XCTAssertEqual(ended.state, .ended, "Live-probe recheck MUST NOT kill .ended sessions")
+    }
+
+    @MainActor
+    func testMissingRemoteSessionTransitionsToNeedsNegotiationWithoutRecreatingAndReconnectOnEnterRejectsEnded() async throws {
+        let store = RelayAppStore(
+            defaults: testDefaults,
+            startMonitoring: false,
+            retryDelays: [0],
+            steadyProbeIntervalSeconds: 60
+        )
+        let host = IOSHostProfile(name: "StrictHost", address: "10.0.0.82", port: 22, user: "root")
+        store.saveHost(host)
+
+        // Session with empty instance whose remote job vanished
+        let missing = MobileSessionInstance(host: host, session: RelaySession(kind: .zmx, name: "vanished", instance: ""))
+        missing.connectionGeneration = 1
+        missing.state = .connected
+        store.sessions = [missing]
+
+        let startCount = AtomicCounter()
+        store.probeInventoryOverride = { _ in
+            RelayInventory(platform: "linux-x86_64", zmx: true, tmux: true, entries: [])
+        }
+        store.startPTYOverride = { _, _, _, _ in
+            startCount.increment()
+        }
+
+        store.handlePTYClosed(instance: missing, generation: 1, exitCode: 255, resuming: false)
+        for _ in 0..<30 {
+            if missing.needsNegotiation { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(missing.needsNegotiation, "matched == nil must transition to needsNegotiation")
+        XCTAssertFalse(missing.retryPending)
+        XCTAssertEqual(startCount.value, 0, "matched == nil must NEVER auto-recreate remote session")
+
+        // Cleanly exited `.ended` session MUST NOT auto-reconnect on enter
+        let endedSession = MobileSessionInstance(host: host, session: RelaySession(kind: .tmux, name: "exited", instance: "55-66-$0"))
+        endedSession.state = .ended
+        store.sessions.append(endedSession)
+        XCTAssertFalse(store.reconnectOnEnter(endedSession.id), "reconnectOnEnter must reject cleanly .ended sessions")
+        XCTAssertEqual(endedSession.state, .ended)
+    }
+
+    @MainActor
+    func testNeedsNegotiationExcludedFromForegroundRecoveryAndReconnectOnEnter() async throws {
+        let store = RelayAppStore(
+            defaults: testDefaults,
+            startMonitoring: false,
+            retryDelays: [0],
+            steadyProbeIntervalSeconds: 0,
+            foregroundDebounceSeconds: 0
+        )
+        let host = IOSHostProfile(name: "NegotiateHost", address: "10.0.0.83", port: 22, user: "root")
+        store.saveHost(host)
+
+        let negotiated = MobileSessionInstance(
+            host: host,
+            session: RelaySession(kind: .zmx, name: "gone", instance: "300-400")
+        )
+        negotiated.state = .disconnected(reason: "The original session ended or was replaced. Check the server.")
+        negotiated.needsNegotiation = true
+        negotiated.retryPending = true // Even if previously flagged, must be cleared and excluded
+        store.sessions = [negotiated]
+
+        let probeCount = AtomicCounter()
+        store.probeInventoryOverride = { _ in
+            probeCount.increment()
+            throw RelaySSHError.commandTimedOut(5)
+        }
+
+        // Foreground recovery MUST NOT re-enter probe loop for needsNegotiation session
+        store.triggerForegroundRecovery(bypassDebounce: true)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(probeCount.value, 0, "Foreground recovery must skip needsNegotiation sessions")
+        XCTAssertFalse(negotiated.retryPending)
+
+        // reconnectOnEnter MUST NOT re-enter probe loop for needsNegotiation session
+        XCTAssertFalse(store.reconnectOnEnter(negotiated.id), "reconnectOnEnter must reject needsNegotiation sessions")
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(probeCount.value, 0)
+    }
+
+    @MainActor
+    func testOpenSessionClearsAuthBlockedAndReconnectsWithUpdatedHostAndSession() {
+        let store = RelayAppStore(defaults: testDefaults, startMonitoring: false)
+        var host = IOSHostProfile(name: "AuthHost", address: "10.0.0.84", port: 22, user: "olduser")
+        store.saveHost(host)
+
+        let oldSession = RelaySession(kind: .zmx, name: "work", instance: "111-222")
+        let blocked = MobileSessionInstance(host: host, session: oldSession)
+        blocked.state = .disconnected(reason: "Permission denied (publickey).")
+        blocked.scrollbackBuffer = Data("Permission denied (publickey).\n".utf8)
+        blocked.authBlocked = true
+        store.sessions = [blocked]
+
+        // User fixes credentials/username on host and clicks session from Servers list
+        host.user = "newuser"
+        store.saveHost(host)
+
+        let freshSession = RelaySession(kind: .zmx, name: "work", instance: "111-333")
+        var startedHostUser: String?
+        var startedInstance: String?
+        store.startPTYOverride = { inst, targetHost, _, _ in
+            startedHostUser = targetHost.user
+            startedInstance = inst.session.instance
+            inst.state = .connected
+        }
+
+        store.openSession(host: host, session: freshSession)
+
+        XCTAssertFalse(blocked.authBlocked, "openSession must clear authBlocked before reconnecting")
+        XCTAssertEqual(blocked.hostDestination, host.destinationKey)
+        XCTAssertEqual(startedHostUser, "newuser")
+        XCTAssertEqual(startedInstance, "111-333")
+        XCTAssertEqual(blocked.state, .connected)
+        XCTAssertEqual(store.activeSessionID, blocked.id)
     }
 }

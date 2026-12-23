@@ -108,8 +108,7 @@ struct RootNavigationView: View {
                     Section("Open Terminals") {
                         ForEach(store.sessions) { item in
                             Button {
-                                item.markViewed()
-                                store.activeSessionID = item.id
+                                store.openOrActivateSession(item)
                             } label: {
                                 HStack {
                                     Circle().fill(item.state.badgeColor).frame(width: 8, height: 8)

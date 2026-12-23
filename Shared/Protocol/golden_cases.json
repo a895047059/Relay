@@ -295,5 +295,50 @@
     {"tail": "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!", "expectedBlocked": true},
     {"tail": "Too many authentication failures", "expectedBlocked": true},
     {"tail": "Connection reset by peer", "expectedBlocked": false}
+  ],
+  "sshOptions": [
+    "-o", "ConnectTimeout=8",
+    "-o", "TCPKeepAlive=yes",
+    "-o", "ServerAliveInterval=10",
+    "-o", "ServerAliveCountMax=6",
+    "-o", "RemoteCommand=none"
+  ],
+  "transientDisconnectOutput": [
+    {"tail": "Connection to 8.137.52.224 closed by remote host.", "expected": true},
+    {"tail": "client_loop: send disconnect: Broken pipe", "expected": true},
+    {"tail": "Read from socket failed: Connection reset by peer", "expected": true},
+    {"tail": "ssh: connect to host example.com port 22: Connection timed out", "expected": true},
+    {"tail": "ssh: connect to host 1.2.3.4 port 22: Operation timed out", "expected": true},
+    {"tail": "ssh: connect to host 1.2.3.4 port 22: Connection refused", "expected": true},
+    {"tail": "ssh: connect to host 1.2.3.4 port 22: No route to host", "expected": true},
+    {"tail": "ssh: connect to host 1.2.3.4 port 22: Network is unreachable", "expected": true},
+    {"tail": "kex_exchange_identification: Connection closed by remote host", "expected": true},
+    {"tail": "Permission denied (publickey).", "expected": false},
+    {"tail": "logout\nConnection to example.com closed.", "expected": false},
+    {"tail": "Session ended. Go back and refresh the list.", "expected": false}
+  ],
+  "recoveryShouldReconnect": [
+    {"exitCode": 255, "tail": "Connection to 8.137.52.224 closed by remote host.", "hasInstanceID": true, "isPersistent": true, "expected": true},
+    {"exitCode": 255, "tail": "", "hasInstanceID": false, "isPersistent": true, "expected": true},
+    {"exitCode": null, "tail": "", "hasInstanceID": false, "isPersistent": true, "expected": true},
+    {"exitCode": 129, "tail": "", "hasInstanceID": true, "isPersistent": true, "expected": true},
+    {"exitCode": 130, "tail": "", "hasInstanceID": false, "isPersistent": true, "expected": true},
+    {"exitCode": 1, "tail": "Connection to 8.137.52.224 closed by remote host.", "hasInstanceID": false, "isPersistent": true, "expected": true},
+    {"exitCode": 1, "tail": "client_loop: send disconnect: Broken pipe", "hasInstanceID": true, "isPersistent": true, "expected": true},
+    {"exitCode": 1, "tail": "Session ended. Go back and refresh the list.", "hasInstanceID": true, "isPersistent": true, "expected": false},
+    {"exitCode": 0, "tail": "Connection to 8.137.52.224 closed by remote host.", "hasInstanceID": true, "isPersistent": true, "expected": false},
+    {"exitCode": 255, "tail": "Permission denied (publickey).", "hasInstanceID": true, "isPersistent": true, "expected": false},
+    {"exitCode": 255, "tail": "Host key verification failed.", "hasInstanceID": true, "isPersistent": true, "expected": false},
+    {"exitCode": 255, "tail": "Connection reset by peer", "hasInstanceID": false, "isPersistent": false, "expected": false}
+  ],
+  "recoveryRetryDelays": [
+    {"attempt": 0, "expectedDelay": 2},
+    {"attempt": 1, "expectedDelay": 5},
+    {"attempt": 2, "expectedDelay": 15},
+    {"attempt": 3, "expectedDelay": 30},
+    {"attempt": 4, "expectedDelay": 60},
+    {"attempt": 5, "expectedDelay": 60},
+    {"attempt": 6, "expectedDelay": 60},
+    {"attempt": 100, "expectedDelay": 60}
   ]
 }

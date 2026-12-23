@@ -241,8 +241,7 @@ struct SessionsTabView: View {
                                 store: store,
                                 item: item,
                                 onOpen: {
-                                    item.markViewed()
-                                    store.activeSessionID = item.id
+                                    store.openOrActivateSession(item)
                                 },
                                 onReconnect: { store.reconnect(item) },
                                 onDisconnect: { store.disconnect(item) },

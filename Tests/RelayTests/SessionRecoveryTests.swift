@@ -428,6 +428,225 @@ final class SessionRecoveryTests:XCTestCase {
             XCTAssertEqual(persisted.first?.instance,"99-100-$3")
         }
     }
+
+    @MainActor func testSteadyLowFrequencyProbingRecoversAfterFastBackoffExhausted() async throws {
+        let suite=UUID().uuidString
+        let store=try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer {store.removePersistentDomain(forName:suite)}
+        let model=Workspace(store:store)
+        model.hosts=[host];model.selected=host
+
+        let recovered=expectation(description:"recovers on 7th probe in steady low-frequency phase")
+        let counter=ProbeCounter()
+        let recovery=SessionRecovery(model,build:30,delays:[0,0,0,0,0],steadyDelay:0) { _ in
+            let attempt=counter.increment()
+            if attempt < 7 {
+                throw RemoteFailure("Transient network drop",temporary:true)
+            }
+            recovered.fulfill()
+            return Inventory("R_PLATFORM\tLinux-x86_64\nR_T\tmain\tzsh\t1\t2\t44-55-$0\n")
+        }
+        model.recovery=recovery
+        recovery.start()
+        defer {
+            recovery.shutdown()
+            for c in model.consoles { c.stop() }
+        }
+
+        let c=model.makeConsole(host,sample,create:false,codex:false)
+        model.consoles=[c];model.active=c
+        c.processTerminated(source:c.terminal,exitCode:255)
+        XCTAssertTrue(c.retryPending)
+
+        await fulfillment(of:[recovered],timeout:3.0)
+        try await Task.sleep(for:.milliseconds(150))
+
+        XCTAssertEqual(counter.value,7)
+        XCTAssertFalse(model.consoles[0] === c,"Must seamlessly attach after steady-phase recovery")
+        XCTAssertTrue(model.active === model.consoles[0])
+        XCTAssertEqual(model.active?.item.instance,"44-55-$0")
+    }
+
+    @MainActor func testRemoteClosedOutputAndMissingInstanceAndExit129AutoRecover() async throws {
+        let suite=UUID().uuidString
+        let store=try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer {store.removePersistentDomain(forName:suite)}
+        let model=Workspace(store:store)
+        model.hosts=[host];model.selected=host
+
+        let cases:[(name:String,kind:Kind,instance:String,exitCode:Int32?,output:String,inventoryLine:String,expectedInstance:String)] = [
+            ("main",.tmux,"",255,"Connection to 8.137.52.224 closed by remote host.\r\n","R_T\tmain\tzsh\t1\t2\t44-55-$0","44-55-$0"),
+            ("work",.zmx,"",129,"Connection to 8.137.52.224 closed by remote host.\r\n","R_Z\twork\t\t1\t2\t111-222","111-222"),
+            ("nat",.tmux,"",1,"Connection to 8.137.52.224 closed by remote host.\r\n","R_T\tnat\tzsh\t1\t2\t77-88-$3","77-88-$3")
+        ]
+
+        for testCase in cases {
+            let resumed=expectation(description:"auto recover \(testCase.name) exit=\(String(describing: testCase.exitCode))")
+            let recovery=SessionRecovery(model,build:30,delays:[0],steadyDelay:60) { _ in
+                resumed.fulfill()
+                return Inventory("R_PLATFORM\tLinux-x86_64\n\(testCase.inventoryLine)\n")
+            }
+            model.recovery=recovery
+            recovery.start()
+
+            let session=RemoteSession(kind:testCase.kind,name:testCase.name,instance:testCase.instance)
+            let c=model.makeConsole(host,session,create:false,codex:false)
+            model.consoles=[c];model.active=c
+            c.terminal.feed(text:testCase.output)
+            c.processTerminated(source:c.terminal,exitCode:testCase.exitCode)
+            XCTAssertTrue(c.disconnected,"\(testCase.name) must be marked disconnected")
+            XCTAssertTrue(c.retryPending,"\(testCase.name) must schedule auto-reconnect")
+            XCTAssertEqual(c.connectionLabel,tr("Connection lost. Waiting to reconnect…"))
+
+            await fulfillment(of:[resumed],timeout:2.0)
+            try await Task.sleep(for:.milliseconds(120))
+
+            XCTAssertFalse(model.consoles[0] === c,"\(testCase.name) must be replaced by resumed console")
+            XCTAssertEqual(model.consoles[0].item.instance,testCase.expectedInstance)
+            XCTAssertTrue(model.consoles[0].resuming)
+
+            recovery.shutdown()
+            for item in model.consoles { item.stop() }
+            model.consoles=[];model.active=nil;model.recovery=nil
+        }
+    }
+
+    @MainActor func testActivateDisconnectedTabInterruptsSleepAndRespectsAuthBlocked() async throws {
+        let suite=UUID().uuidString
+        let store=try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer {store.removePersistentDomain(forName:suite)}
+        let model=Workspace(store:store)
+        model.hosts=[host];model.selected=host
+
+        let woke=expectation(description:"activate immediately wakes sleeping probe")
+        let counter=ProbeCounter()
+        let recovery=SessionRecovery(model,build:30,delays:[60],steadyDelay:60) { _ in
+            if counter.increment() == 1 { woke.fulfill() }
+            return Inventory("R_PLATFORM\tLinux-x86_64\nR_T\tmain\tzsh\t1\t2\t44-55-$0\n")
+        }
+        model.recovery=recovery
+        recovery.start()
+        defer {
+            recovery.shutdown()
+            for c in model.consoles { c.stop() }
+        }
+
+        let bg=model.makeConsole(host,sample,create:false,codex:false)
+        let authFail=model.makeConsole(host,RemoteSession(kind:.zmx,name:"locked",instance:"10-20"),create:false,codex:false)
+        model.consoles=[bg,authFail]
+        model.active=nil
+
+        // Auth-blocked tab must NOT trigger probes even when activated.
+        authFail.terminal.feed(text:"Permission denied (publickey).\r\n")
+        authFail.processTerminated(source:authFail.terminal,exitCode:255)
+        XCTAssertTrue(authFail.authBlocked)
+        XCTAssertFalse(authFail.retryPending)
+        model.activate(authFail)
+        try await Task.sleep(for:.milliseconds(120))
+        XCTAssertEqual(counter.value,0,"authBlocked tab must never trigger probe on activate")
+
+        // Disconnected tab sleeping in 60s backoff (even if NWPathMonitor lagged offline) wakes immediately on activate.
+        bg.processTerminated(source:bg.terminal,exitCode:255)
+        XCTAssertTrue(bg.retryPending)
+        recovery.updateNetworkPath(satisfied:false)
+        XCTAssertTrue(recovery.suspended)
+
+        model.activate(bg)
+        await fulfillment(of:[woke],timeout:2.0)
+        try await Task.sleep(for:.milliseconds(150))
+
+        XCTAssertEqual(counter.value,1)
+        XCTAssertFalse(recovery.suspended)
+        XCTAssertFalse(model.consoles[0] === bg)
+        XCTAssertTrue(model.active === model.consoles[0])
+        XCTAssertTrue(model.consoles[1] === authFail)
+    }
+
+    @MainActor func testAppBecameActiveInterruptsSleepAndDebouncesWithin5Seconds() async throws {
+        let suite=UUID().uuidString
+        let store=try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer {store.removePersistentDomain(forName:suite)}
+        let model=Workspace(store:store)
+        model.hosts=[host];model.selected=host
+
+        let firstProbe=expectation(description:"first appBecameActive wakes immediately")
+        let counter=ProbeCounter()
+        let recovery=SessionRecovery(model,build:30,delays:[60],steadyDelay:60) { _ in
+            if counter.increment() == 1 { firstProbe.fulfill() }
+            throw RemoteFailure("Still offline",temporary:true)
+        }
+        model.recovery=recovery
+        recovery.start()
+        defer {
+            recovery.shutdown()
+            for c in model.consoles { c.stop() }
+        }
+
+        let c=model.makeConsole(host,sample,create:false,codex:false)
+        model.consoles=[c];model.active=c
+        c.processTerminated(source:c.terminal,exitCode:255)
+        XCTAssertTrue(c.retryPending)
+
+        // First foreground activation immediately interrupts the 60s sleep.
+        recovery.appBecameActive()
+        await fulfillment(of:[firstProbe],timeout:2.0)
+        try await Task.sleep(for:.milliseconds(120))
+        XCTAssertEqual(counter.value,1)
+
+        // Subsequent activations within the 5s debounce window must NOT re-trigger probes.
+        recovery.appBecameActive()
+        recovery.appBecameActive()
+        try await Task.sleep(for:.milliseconds(200))
+        XCTAssertEqual(counter.value,1,"appBecameActive must debounce within 5 seconds per host")
+    }
+
+    @MainActor func testEmptyInspectOutputIsTemporaryAndDoesNotAbortAutoReconnect() async throws {
+        let suite=UUID().uuidString
+        let store=try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer {store.removePersistentDomain(forName:suite)}
+        let model=Workspace(store:store)
+        model.hosts=[host];model.selected=host
+
+        let recovered=expectation(description:"recovers after empty inspect output")
+        let counter=ProbeCounter()
+        let recovery=SessionRecovery(model,build:30,delays:[0,0],steadyDelay:0) { _ in
+            if counter.increment() == 1 {
+                return try SSH.parseInspectOutput("")
+            }
+            recovered.fulfill()
+            return Inventory("R_PLATFORM\tLinux-x86_64\nR_T\tmain\tzsh\t1\t2\t44-55-$0\n")
+        }
+        model.recovery=recovery
+        recovery.start()
+        defer {
+            recovery.shutdown()
+            for c in model.consoles { c.stop() }
+        }
+
+        let c=model.makeConsole(host,sample,create:false,codex:false)
+        model.consoles=[c];model.active=c
+        c.processTerminated(source:c.terminal,exitCode:255)
+
+        await fulfillment(of:[recovered],timeout:2.0)
+        try await Task.sleep(for:.milliseconds(150))
+
+        XCTAssertEqual(counter.value,2)
+        XCTAssertFalse(model.consoles[0] === c)
+        XCTAssertTrue(model.active === model.consoles[0])
+    }
+
+    @MainActor func testNormalExitCodeZeroNeverAutoReconnectsEvenWithDisconnectBanner() async throws {
+        try exercise { model, _ in
+            model.startRecovery(build:30)
+            model.open(host,sample)
+            let c=try XCTUnwrap(model.active)
+            c.terminal.feed(text:"Connection to 8.137.52.224 closed by remote host.\r\n")
+            c.processTerminated(source:c.terminal,exitCode:0)
+            XCTAssertTrue(c.ended)
+            XCTAssertFalse(c.disconnected)
+            XCTAssertFalse(c.retryPending)
+        }
+    }
 }
 
 private final class ProbeCounter: @unchecked Sendable {

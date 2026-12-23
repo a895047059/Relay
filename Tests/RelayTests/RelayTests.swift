@@ -202,4 +202,19 @@ final class RelayTests:XCTestCase {
         XCTAssertThrowsError(try SSH.collectOutput(from:pipe.fileHandleForReading,limit:32,receipt:&receipt,onLimit:{ hitLimit=true }))
         XCTAssertTrue(hitLimit)
     }
+
+    func testSSHKeepaliveOptionsAndTemporaryEmptyInspectFailure() {
+        XCTAssertEqual(
+            SSH.options,
+            ["-o","ConnectTimeout=8","-o","TCPKeepAlive=yes","-o","ServerAliveInterval=10","-o","ServerAliveCountMax=6","-o","RemoteCommand=none"]
+        )
+        do {
+            _ = try SSH.parseInspectOutput("")
+            XCTFail("Empty inspect output must throw RemoteFailure")
+        } catch let failure as RemoteFailure {
+            XCTAssertTrue(failure.temporary,"Empty inspect output must be temporary so auto-reconnect keeps retrying")
+        } catch {
+            XCTFail("Unexpected error type: \(error)")
+        }
+    }
 }

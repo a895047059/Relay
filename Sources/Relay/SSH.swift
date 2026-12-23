@@ -46,7 +46,7 @@ enum SSH {
     "$tmp/zmx" version >/dev/null
     ln "$tmp/zmx" "$dest/zmx"
     """#
-    static let options = ["-o","ConnectTimeout=8","-o","ServerAliveInterval=15","-o","ServerAliveCountMax=3","-o","RemoteCommand=none"]
+    static let options = ["-o","ConnectTimeout=8","-o","TCPKeepAlive=yes","-o","ServerAliveInterval=10","-o","ServerAliveCountMax=6","-o","RemoteCommand=none"]
     static func quote(_ value:String) -> String { "'" + value.replacingOccurrences(of:"'",with:"'\\''") + "'" }
     static func command(_ session:RemoteSession, create:Bool, codex:Bool=false) -> String? {
         guard session.kind != .plain else { return nil }
@@ -65,10 +65,13 @@ enum SSH {
     static func args(_ host:Host, _ remote:String?) -> [String] {
         ["-tt"] + options + host.arguments + (remote.map { [$0] } ?? [])
     }
-    static func inspect(_ host:Host) async throws -> Inventory {
-        let value=Inventory(try await perform(host, command:probe))
-        guard !value.platform.isEmpty else { throw RemoteFailure(tr("No session list returned. You can still connect via SSH.")) }
+    static func parseInspectOutput(_ raw:String) throws -> Inventory {
+        let value=Inventory(raw)
+        guard !value.platform.isEmpty else { throw RemoteFailure(tr("No session list returned. You can still connect via SSH."),temporary:true) }
         return value
+    }
+    static func inspect(_ host:Host) async throws -> Inventory {
+        try parseInspectOutput(try await perform(host, command:probe))
     }
     static func setup(_ host:Host, platform:String) async throws {
         guard ["linux-x86_64","linux-aarch64","macos-aarch64","macos-x86_64"].contains(platform),

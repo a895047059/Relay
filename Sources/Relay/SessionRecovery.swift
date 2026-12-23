@@ -22,25 +22,35 @@ extension Workspace {
     private weak var model:Workspace?
     private let build:Int
     private let delays:[Int]
+    private let steadyDelay:Int
+    private let foregroundDebounce:Duration
     private let inspect:@Sendable (Host) async throws -> Inventory
     private var unavailable:[UpdateSessions.Tab]=[]
     private let network=NWPathMonitor()
     private var wake:NSObjectProtocol?
+    private var appActive:NSObjectProtocol?
     private var pending=[String:PendingRetry]()
+    private var lastForegroundWake=[String:ContinuousClock.Instant]()
     private var actionSave:Task<Void,Never>?
     private var lastActionAt:ContinuousClock.Instant?
-    private var suspended=false
+    private(set) var suspended=false
     private var writable=true
     private var monitoring=false
     nonisolated private static let defaultDelays=[2,5,15,30,60]
+    nonisolated static let defaultSteadyDelay=60
+    nonisolated static let defaultForegroundDebounce:Duration = .seconds(5)
 
     var isMonitoring:Bool { monitoring }
 
     init(_ model:Workspace,build:Int,delays:[Int]=SessionRecovery.defaultDelays,
+         steadyDelay:Int=SessionRecovery.defaultSteadyDelay,
+         foregroundDebounce:Duration=SessionRecovery.defaultForegroundDebounce,
          inspect:@escaping @Sendable (Host) async throws -> Inventory = { try await SSH.inspect($0) }) {
         self.model=model
         self.build=build
         self.delays=delays
+        self.steadyDelay=max(0,steadyDelay)
+        self.foregroundDebounce=foregroundDebounce
         self.inspect=inspect
     }
 
@@ -74,17 +84,25 @@ extension Workspace {
                                                                object:nil,queue:.main) { [weak self] _ in
             Task { @MainActor in self?.networkReturned() }
         }
+        appActive=NotificationCenter.default.addObserver(forName:NSApplication.didBecomeActiveNotification,
+                                                         object:nil,queue:.main) { [weak self] _ in
+            Task { @MainActor in self?.appBecameActive() }
+        }
         network.pathUpdateHandler={ [weak self] _ in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self,self.model != nil else {return}
-                    let wasOffline=self.suspended
-                    self.suspended=self.network.currentPath.status != .satisfied
-                    if wasOffline && !self.suspended {self.networkReturned()}
+                    self.updateNetworkPath(satisfied:self.network.currentPath.status == .satisfied)
                 }
             }
         }
         network.start(queue:DispatchQueue(label:"Relay.network"))
+    }
+
+    func updateNetworkPath(satisfied:Bool) {
+        let wasOffline=suspended
+        suspended = !satisfied
+        if wasOffline && !suspended { networkReturned() }
     }
 
     func save() {
@@ -125,6 +143,8 @@ extension Workspace {
         monitoring=false
         network.cancel()
         if let wake {NSWorkspace.shared.notificationCenter.removeObserver(wake);self.wake=nil}
+        if let appActive {NotificationCenter.default.removeObserver(appActive);self.appActive=nil}
+        lastForegroundWake.removeAll()
         actionSave?.cancel();actionSave=nil
         for entry in pending.values {entry.task.cancel()}
         pending.removeAll()
@@ -139,9 +159,12 @@ extension Workspace {
         let tail=c.terminal.visibleTailNonEmptyText(limit:12).joined(separator:" ")
         if ["Permission denied","Host key verification","IDENTIFICATION HAS CHANGED","Too many authentication failures"]
             .contains(where:tail.contains) {
+            c.authBlocked=true
+            c.retryPending=false
             c.reconnectAttempts=0
             return
         }
+        guard !c.authBlocked else {return}
         c.retryPending=true
         schedule(c.host.id)
     }
@@ -155,7 +178,7 @@ extension Workspace {
             return []
         }
         var eligible=[Console]()
-        for c in model.consoles where c.host.id==hostID && c.ended && c.disconnected && c.retryPending {
+        for c in model.consoles where c.host.id==hostID && c.ended && c.disconnected && c.retryPending && !c.authBlocked {
             if current.sameDestination(as:c.host) && current.custom==c.host.custom {
                 eligible.append(c)
             } else {
@@ -165,33 +188,77 @@ extension Workspace {
         return eligible
     }
 
+    private func wakeHost(_ hostID:String) {
+        if let existing=pending[hostID],existing.sleeping {
+            existing.task.cancel()
+            pending.removeValue(forKey:hostID)
+        }
+        schedule(hostID,immediate:true)
+    }
+
     func networkReturned() {
         guard let model,!suspended else {return}
         var hostIDs=Set<String>()
-        for c in model.consoles where c.ended && c.disconnected {
+        for c in model.consoles where !c.isLocal && c.item.kind != .plain && c.ended && c.disconnected && !c.authBlocked {
             c.reconnectAttempts=0
             c.retryPending=true
             hostIDs.insert(c.host.id)
         }
         for hostID in hostIDs {
-            if let existing=pending[hostID],existing.sleeping {
-                existing.task.cancel()
-                pending.removeValue(forKey:hostID)
-            }
-            schedule(hostID,immediate:true)
+            wakeHost(hostID)
         }
+    }
+
+    func reconnectOnEnter(_ c:Console) {
+        guard let model,model.consoles.contains(c),
+              !c.isLocal,c.item.kind != .plain,c.ended,c.disconnected,!c.authBlocked else {return}
+        guard let current=model.hosts.first(where:{$0.id==c.host.id}),
+              current.sameDestination(as:c.host),current.custom==c.host.custom else {
+            c.retryPending=false
+            c.reconnectAttempts=0
+            return
+        }
+        c.reconnectAttempts=0
+        c.retryPending=true
+        if suspended {
+            // NWPathMonitor can lag behind real connectivity on macOS; let SSH verify.
+            suspended=false
+        }
+        wakeHost(c.host.id)
+    }
+
+    func appBecameActive() {
+        guard let model else {return}
+        let now=ContinuousClock.now
+        var hostIDs=Set<String>()
+        for c in model.consoles where !c.isLocal && c.item.kind != .plain && c.ended && c.disconnected && !c.authBlocked {
+            guard let current=model.hosts.first(where:{$0.id==c.host.id}),
+                  current.sameDestination(as:c.host),current.custom==c.host.custom else {continue}
+            if let last=lastForegroundWake[c.host.id], now - last < foregroundDebounce {
+                continue
+            }
+            c.reconnectAttempts=0
+            c.retryPending=true
+            hostIDs.insert(c.host.id)
+        }
+        guard !hostIDs.isEmpty else {return}
+        if suspended { suspended=false }
+        for hostID in hostIDs {
+            lastForegroundWake[hostID]=now
+            wakeHost(hostID)
+        }
+    }
+
+    private func retryDelay(forAttempt count:Int)->Int {
+        count < delays.count ? delays[count] : steadyDelay
     }
 
     // Multiple panes on the same server share one read-only probe. Re-read
     // the current tabs after every await in case the user closed or replaced one.
     private func schedule(_ hostID:String,immediate:Bool=false) {
         guard pending[hostID]==nil,!suspended,let count=waiting(hostID).map(\.reconnectAttempts).min() else {return}
-        guard count<delays.count else {
-            for c in waiting(hostID) {c.retryPending=false}
-            return
-        }
         let token=UUID()
-        let delay=immediate ? 0 : delays[count]
+        let delay=immediate ? 0 : retryDelay(forAttempt:count)
         let probe=inspect
         let task=Task { [weak self] in
             if delay>0 {
@@ -212,7 +279,7 @@ extension Workspace {
                 let inventory=try await probe(current)
                 guard !Task.isCancelled,self.model?.hosts.contains(current)==true else {return}
                 var background=[Console]()
-                for c in self.waiting(hostID) where batch.contains(c) {
+                for c in self.waiting(hostID) {
                     if let next=self.resume(c,host:current,inventory:inventory) {
                         background.append(next)
                     }
@@ -224,6 +291,7 @@ extension Workspace {
                 guard !Task.isCancelled else {return}
                 guard (error as? RemoteFailure)?.temporary != true else {return}
                 for c in self.waiting(hostID) where batch.contains(c) {
+                    c.authBlocked=true
                     c.retryPending=false
                     c.reconnectAttempts=0
                     c.info=error.localizedDescription
@@ -235,8 +303,13 @@ extension Workspace {
 
     private func resume(_ c:Console,host:Host,inventory:Inventory)->Console? {
         guard let model,let index=model.consoles.firstIndex(of:c) else {return nil}
-        let matched=inventory.entries.first(where:{$0.id==c.item.id && $0.instance==c.item.instance})
-            ?? inventory.entries.first(where:{$0.id==c.item.id && $0.hasInstanceID})
+        let matched:RemoteSession?
+        if c.item.hasInstanceID {
+            matched=inventory.entries.first(where:{$0.id==c.item.id && $0.instance==c.item.instance})
+                ?? inventory.entries.first(where:{$0.id==c.item.id && $0.hasInstanceID})
+        } else {
+            matched=inventory.entries.first(where:{$0.id==c.item.id && $0.hasInstanceID})
+        }
         guard let live=matched else {
             c.needsNegotiation=true
             c.disconnected=false

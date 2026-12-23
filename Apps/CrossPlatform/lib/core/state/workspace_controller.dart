@@ -88,6 +88,7 @@ class ConsoleSession extends ChangeNotifier {
   bool needsNegotiation = false;
   bool retryPending = false;
   int reconnectAttempts = 0;
+  bool authBlocked = false;
   bool question = false;
   bool sending = false;
   String info = '';
@@ -95,6 +96,16 @@ class ConsoleSession extends ChangeNotifier {
   String? pendingMismatchNonce;
   bool mismatchDetected = false;
   SessionActivity activity = SessionActivity.idle;
+
+  @visibleForTesting
+  bool Function()? transportAliveOverride;
+
+  bool get isTransportAlive {
+    if (transportAliveOverride != null) return transportAliveOverride!();
+    if (isLocal) return _localHandle != null;
+    if (host.isDemo) return _demoHandle != null;
+    return _sshHandle?.isAlive ?? false;
+  }
 
   /// Optional input interceptor (used by mobile sticky Ctrl/Alt modifier bar
   /// to transform soft-keyboard characters emitted via `terminal.onOutput`).
@@ -265,8 +276,13 @@ class WorkspaceController extends ChangeNotifier {
     HostStore? hostStore,
     SshEngine? sshEngine,
     this.buildNumber = 30,
+    this.recoveryDelays = SessionRecoveryEngine.defaultDelays,
+    this.steadyProbeSeconds = SessionRecoveryEngine.defaultSteadyProbeSeconds,
+    this.foregroundDebounce = SessionRecoveryEngine.defaultForegroundDebounce,
+    DateTime Function()? clock,
   })  : credentials = credentialStore ?? CredentialStore(),
-        hostStore = hostStore ?? HostStore() {
+        hostStore = hostStore ?? HostStore(),
+        _clock = clock ?? DateTime.now {
     this.sshEngine = sshEngine ?? SshEngine(credentials: credentials);
   }
 
@@ -278,9 +294,24 @@ class WorkspaceController extends ChangeNotifier {
   );
 
   final int buildNumber;
+  final List<int> recoveryDelays;
+  final int steadyProbeSeconds;
+  final Duration foregroundDebounce;
+  final DateTime Function() _clock;
   final CredentialStore credentials;
   final HostStore hostStore;
   late final SshEngine sshEngine;
+
+  @visibleForTesting
+  Future<Inventory> Function(RelayHost host)? inspectHostOverride;
+
+  @visibleForTesting
+  Future<void> Function(
+    ConsoleSession console, {
+    required bool create,
+    bool codex,
+    bool resumeStrict,
+  })? connectConsoleOverride;
 
   SharedPreferences? _prefs;
   SessionRecoveryEngine? _recovery;
@@ -385,6 +416,13 @@ class WorkspaceController extends ChangeNotifier {
     notifyListeners();
   }
 
+  @visibleForTesting
+  void ensureRecoveryInitialized() {
+    if (_recovery == null) {
+      _initRecovery();
+    }
+  }
+
   void _initRecovery() {
     final storage = _prefs != null
         ? SharedPrefsRecoveryStorage(_prefs!)
@@ -392,13 +430,18 @@ class WorkspaceController extends ChangeNotifier {
     _recovery = SessionRecoveryEngine(
       storage: storage,
       buildNumber: buildNumber,
+      delays: recoveryDelays,
+      steadyProbeSeconds: steadyProbeSeconds,
+      foregroundDebounce: foregroundDebounce,
+      clock: _clock,
       getHosts: () => hosts,
       getTabs: () => consoles
           .where((c) => !c.isLocal && !c.host.isDemo)
           .map(_toRecoverableState)
           .toList(),
       getActiveTabId: () => activeConsole?.id,
-      inspectHost: (h) => sshEngine.probe(h),
+      inspectHost: (h) =>
+          inspectHostOverride != null ? inspectHostOverride!(h) : sshEngine.probe(h),
       onResumeSession: (tab, host, matched) async {
         final console = consoles.cast<ConsoleSession?>().firstWhere(
               (c) => c?.id == tab.id,
@@ -407,7 +450,11 @@ class WorkspaceController extends ChangeNotifier {
         if (console != null) {
           console.session = matched;
           console.retryPending = false;
-          await _connectConsole(console, create: false, resumeStrict: true);
+          await _connectConsole(
+            console,
+            create: false,
+            resumeStrict: matched.hasInstanceId,
+          );
         }
       },
       onNeedsNegotiation: (tab) {
@@ -432,9 +479,15 @@ class WorkspaceController extends ChangeNotifier {
               orElse: () => null,
             );
         if (console != null) {
+          console.ended = tab.ended;
+          console.disconnected = tab.disconnected;
+          console.needsNegotiation = tab.needsNegotiation;
           console.retryPending = tab.retryPending;
           console.reconnectAttempts = tab.reconnectAttempts;
           console.info = tab.info;
+          if (SessionRecoveryEngine.isAuthOrHostKeyFailure(tab.info)) {
+            console.authBlocked = true;
+          }
           console.notifyListeners();
           notifyListeners();
         }
@@ -494,7 +547,31 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   void onAppResumed() {
-    _recovery?.networkReturned();
+    var mutated = false;
+    for (final c in consoles) {
+      if (c.isLocal || c.host.isDemo) continue;
+      if (c.authBlocked ||
+          SessionRecoveryEngine.isAuthOrHostKeyFailure(c.tailText) ||
+          SessionRecoveryEngine.isAuthOrHostKeyFailure(c.info)) {
+        continue;
+      }
+      // Detect zombie sessions marked connected whose underlying SSH socket died while backgrounded.
+      if (c.connected && !c.ended && !c.isTransportAlive) {
+        c.detachTransport();
+        c.connected = false;
+        c.ended = true;
+        c.disconnected = true;
+        c.reconnectAttempts = 0;
+        c.retryPending = c.session.kind != SessionKind.plain;
+        c.info = tr('Connection dropped. Reconnecting…');
+        c.notifyListeners();
+        mutated = true;
+      }
+    }
+    if (mutated) {
+      notifyListeners();
+    }
+    _recovery?.foregroundResumed();
   }
 
   // --- Host Management ---
@@ -708,7 +785,8 @@ class WorkspaceController extends ChangeNotifier {
         if (!existing.isLocal &&
             existing.host.sameDestination(host) &&
             existing.session.id == session.id &&
-            !existing.ended) {
+            !existing.ended &&
+            !existing.authBlocked) {
           activateConsole(existing);
           return existing;
         }
@@ -744,12 +822,22 @@ class WorkspaceController extends ChangeNotifier {
     bool codex = false,
     bool resumeStrict = false,
   }) async {
+    if (connectConsoleOverride != null) {
+      await connectConsoleOverride!(
+        console,
+        create: create,
+        codex: codex,
+        resumeStrict: resumeStrict,
+      );
+      return;
+    }
     console.detachTransport();
     console.started = true;
     console.ended = false;
     console.disconnected = false;
     console.needsNegotiation = false;
     console.mismatchDetected = false;
+    console.authBlocked = false;
     console.info = '';
 
     if (console.host.isDemo) {
@@ -849,33 +937,62 @@ class WorkspaceController extends ChangeNotifier {
       unawaited(_recovery?.save());
 
       unawaited(handle.done.then((_) async {
-        console.connected = false;
-        console.ended = true;
-        if (!console.mismatchDetected &&
-            console.session.kind != SessionKind.plain) {
-          console.disconnected = true;
-          await _recovery?.onTabChanged(_toRecoverableState(console));
-        }
-        console.activity = console.activity.finished(
-          viewed: activeConsole?.id == console.id,
-          exited: true,
-        );
-        console.notifyListeners();
-        notifyListeners();
+        if (!identical(console._sshHandle, handle)) return;
+        await handleInteractiveDone(console, exitCode: handle.exitCode);
       }));
     } catch (e) {
       console.connected = false;
       console.ended = true;
+      final errText = e.toString();
+      final authBlocked =
+          SessionRecoveryEngine.isAuthOrHostKeyFailure(errText) ||
+              SessionRecoveryEngine.isAuthOrHostKeyFailure(console.tailText);
+      console.authBlocked = authBlocked;
       console.disconnected = console.session.kind != SessionKind.plain;
-      console.info = e.toString();
-      console.recordLine(e.toString());
-      console.terminal.write('\r\n\x1b[31m${e.toString()}\x1b[0m\r\n');
+      console.info = errText;
+      console.recordLine(errText);
+      console.terminal.write('\r\n\x1b[31m$errText\x1b[0m\r\n');
       console.notifyListeners();
       notifyListeners();
-      if (console.disconnected) {
+      if (console.disconnected && !authBlocked) {
         await _recovery?.onTabChanged(_toRecoverableState(console));
       }
     }
+  }
+
+  @visibleForTesting
+  Future<void> handleInteractiveDone(
+    ConsoleSession console, {
+    int? exitCode,
+  }) async {
+    console.connected = false;
+    console.ended = true;
+    final authBlocked =
+        SessionRecoveryEngine.isAuthOrHostKeyFailure(console.tailText);
+    if (authBlocked) {
+      console.authBlocked = true;
+      console.disconnected = true;
+      console.retryPending = false;
+      console.reconnectAttempts = 0;
+    } else if (SessionRecoveryEngine.isUnexpectedDisconnect(
+      kind: console.session.kind,
+      needsNegotiation: console.needsNegotiation || console.mismatchDetected,
+      hasInstanceId: console.session.hasInstanceId,
+      exitCode: exitCode,
+      tailText: console.tailText,
+    )) {
+      console.disconnected = true;
+      await _recovery?.onTabChanged(_toRecoverableState(console));
+    } else {
+      console.disconnected = false;
+      console.retryPending = false;
+    }
+    console.activity = console.activity.finished(
+      viewed: activeConsole?.id == console.id,
+      exited: true,
+    );
+    console.notifyListeners();
+    notifyListeners();
   }
 
   Future<void> reconnectConsole(ConsoleSession console) async {
@@ -885,8 +1002,50 @@ class WorkspaceController extends ChangeNotifier {
       openLocalTerminal(preferred: kind);
       return;
     }
+    console.authBlocked = false;
+    console.reconnectAttempts = 0;
     await _connectConsole(console, create: false, resumeStrict: false);
   }
+
+  /// Interrupts sleeping backoff and immediately reconnects when the user enters
+  /// a disconnected, waiting-to-reconnect, or zombie persistent session.
+  bool reconnectOnEnter(ConsoleSession console) {
+    if (console.isLocal || console.host.isDemo) return false;
+    if (console.authBlocked ||
+        SessionRecoveryEngine.isAuthOrHostKeyFailure(console.tailText) ||
+        SessionRecoveryEngine.isAuthOrHostKeyFailure(console.info)) {
+      console.authBlocked = true;
+      console.retryPending = false;
+      return false;
+    }
+
+    if (console.connected && !console.ended) {
+      if (console.isTransportAlive) return false;
+      // Zombie session detected on enter -> tear down & recover immediately.
+      console.detachTransport();
+      console.connected = false;
+      console.ended = true;
+      console.disconnected = true;
+      console.info = tr('Connection dropped. Reconnecting…');
+    }
+
+    final needsReconnect = console.session.kind != SessionKind.plain &&
+        !console.needsNegotiation &&
+        ((console.ended && console.disconnected) || console.retryPending);
+    if (!needsReconnect) return false;
+
+    console.reconnectAttempts = 0;
+    console.retryPending = true;
+    console.notifyListeners();
+
+    if (_recovery != null) {
+      return _recovery!.reconnectOnEnter(console.id);
+    }
+    unawaited(reconnectConsole(console));
+    return true;
+  }
+
+  void activateSession(ConsoleSession console) => activateConsole(console);
 
   void activateConsole(ConsoleSession console) {
     activeConsole = console;
@@ -895,6 +1054,7 @@ class WorkspaceController extends ChangeNotifier {
     if (!console.isLocal) {
       selectedHost = console.host;
     }
+    reconnectOnEnter(console);
     notifyListeners();
     unawaited(_recovery?.save());
   }
