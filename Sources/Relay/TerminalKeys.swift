@@ -2,12 +2,13 @@ import AppKit
 import SwiftTerm
 
 enum TerminalKey:Equatable {
-    case newline, bytes(String), top, bottom, copy, paste, media, textOnly, path, close, selectMode, upload
+    case newline, altNewline, bytes(String), top, bottom, copy, paste, media, textOnly, path, close, selectMode, upload
     static func match(_ code:UInt16,_ flags:NSEvent.ModifierFlags,composing:Bool,selected:Bool=false)->TerminalKey? {
         guard !composing else {return nil}
         let mods=flags.intersection([.command,.shift,.control,.option])
         switch (code,mods) {
-        case (36,.shift),(76,.shift),(36,.option),(76,.option):return .newline
+        case (36,.shift),(76,.shift):return .newline
+        case (36,.option),(76,.option):return .altNewline
         case (123,.command):return .bytes("\u{1}")
         case (124,.command):return .bytes("\u{5}")
         case (123,.option):return .bytes("\u{1b}b")
@@ -28,6 +29,20 @@ enum TerminalKey:Equatable {
         case (32,[.command,.shift]):return .upload
         default:return nil
         }
+    }
+
+    /// Encodes Shift+Enter / Option+Enter according to the active terminal keyboard protocol:
+    /// 1. Kitty keyboard protocol (disambiguate / report-all-keys): CSI 13;2u / CSI 13;3u
+    /// 2. xterm XTMODKEYS modifyOtherKeys >= 2 (e.g. tmux extended-keys): CSI 27;2;13~ / CSI 27;3;13~
+    /// 3. Legacy fallback (zsh, fish, Claude Code / Codex / Gemini CLI behind plain tmux): ESC+CR
+    static func newlineSequence(option:Bool,kittyFlags:KittyKeyboardFlags,modifyOtherKeys:Int)->String {
+        if kittyFlags.contains(.disambiguate) || kittyFlags.contains(.reportAllKeys) {
+            return option ? "\u{1b}[13;3u":"\u{1b}[13;2u"
+        }
+        if modifyOtherKeys >= 2 {
+            return option ? "\u{1b}[27;3;13~":"\u{1b}[27;2;13~"
+        }
+        return "\u{1b}\r"
     }
 }
 
@@ -50,16 +65,12 @@ extension Console {
         default:
             guard started,!ended else {return true}
             switch key {
-            case .newline:
-                // Bracketed paste keeps the line break literal in shells as well
-                // as Codex, even behind tmux without extended key reporting.
-                if terminal.terminalInputStateSnapshot()?.bracketedPasteMode == true {
-                    pasteLiteral("\n")
-                } else if !terminal.keyboardModes.kittyFlags.isEmpty {
-                    terminal.send(txt:"\u{1b}[13;2u")
-                } else {
-                    terminal.send(txt:"\n")
-                }
+            case .newline, .altNewline:
+                let seq = TerminalKey.newlineSequence(
+                    option: key == .altNewline,
+                    kittyFlags: terminal.keyboardModes.kittyFlags,
+                    modifyOtherKeys: terminal.modifyOtherKeysMode)
+                terminal.send(txt:seq)
             case .bytes(let text):terminal.send(txt:text)
             case .paste:terminal.paste(terminal)
             case .media:

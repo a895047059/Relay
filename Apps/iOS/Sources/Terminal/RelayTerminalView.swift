@@ -177,28 +177,55 @@ struct RelayTerminalRepresentable: UIViewRepresentable {
         @objc func handlePathTap(_ recognizer: UITapGestureRecognizer) {
             guard recognizer.state == .ended,
                   let view = recognizer.view as? TerminalView else { return }
-            let location = recognizer.location(in: view)
-
-            // 1. Check SwiftTerm native link hit first
-            if let req = view.linkRequest(at: location),
-               let parsed = TerminalFilePath.parse(req.link, explicit: req.isExplicit) {
-                parent.onTapFilePath(parsed)
+            // Do not open file previews while dismissing or interacting with an active text selection.
+            if view.canPerformAction(#selector(UIResponderStandardEditActions.copy(_:)), withSender: nil) {
                 return
             }
+            let location = recognizer.location(in: view)
 
-            // 2. Fallback: inspect the tapped row in the active terminal buffer for file paths
+            // Compute viewport-relative row/column and resolve against scrollback using scrollPosition
             let dims = view.terminalDimensions
             guard dims.rows > 0, dims.cols > 0, view.bounds.height > 0, view.bounds.width > 0 else { return }
             let rowHeight = view.bounds.height / CGFloat(dims.rows)
             let colWidth = view.bounds.width / CGFloat(dims.cols)
-            let tappedRow = max(0, min(dims.rows - 1, Int(location.y / max(1, rowHeight))))
-            let tappedCol = max(0, min(dims.cols - 1, Int(location.x / max(1, colWidth))))
+            let viewportY = location.y - view.bounds.minY
+            let viewportX = location.x - view.bounds.minX
+            let viewportRow = max(0, min(dims.rows - 1, Int(viewportY / max(1, rowHeight))))
+            let viewportCol = max(0, min(dims.cols - 1, Int(viewportX / max(1, colWidth))))
 
             let rawBuffer = view.getBufferAsData(kind: .active, encoding: .utf8)
-            let lines = String(decoding: rawBuffer, as: UTF8.self).components(separatedBy: "\n")
-            guard tappedRow < lines.count else { return }
-            let rowText = lines[tappedRow]
-            if let resolved = TerminalFilePath.resolve(link: nil, explicit: false, row: rowText, offset: min(tappedCol, max(0, rowText.count - 1))) {
+            let bufferText = String(decoding: rawBuffer, as: UTF8.self)
+            let rowContext = RelayHostTerminalView.resolveBufferRowContext(
+                bufferText: bufferText,
+                visibleRows: dims.rows,
+                viewportRow: viewportRow,
+                scrollPosition: view.scrollPosition
+            )
+            let rowText = rowContext?.rowText ?? ""
+            let previousRows = rowContext?.previousRows ?? []
+
+            // 1. Check SwiftTerm native link hit first (still excluding thinking-layer file paths)
+            if let req = view.linkRequest(at: location),
+               let parsed = TerminalFilePath.resolve(
+                link: req.link,
+                explicit: req.isExplicit,
+                row: rowText,
+                offset: min(viewportCol, max(0, rowText.count - 1)),
+                previousRows: previousRows
+               ) {
+                parent.onTapFilePath(parsed)
+                return
+            }
+
+            // 2. Fallback: inspect the tapped visible row in the active terminal buffer for file paths
+            guard rowContext != nil else { return }
+            if let resolved = TerminalFilePath.resolve(
+                link: nil,
+                explicit: false,
+                row: rowText,
+                offset: min(viewportCol, max(0, rowText.count - 1)),
+                previousRows: previousRows
+            ) {
                 parent.onTapFilePath(resolved)
             }
         }
@@ -238,10 +265,13 @@ struct RelayTerminalRepresentable: UIViewRepresentable {
         func scrolled(source: TerminalView, position: Double) {}
 
         func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
-            if let filePath = TerminalFilePath.parse(request.link, explicit: request.isExplicit) {
-                parent.onTapFilePath(filePath)
-            } else if let url = URL(string: request.link),
-                      ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+            // File paths are handled by `handlePathTap` so thinking-context & active-selection
+            // guards are applied uniformly without double-firing.
+            if TerminalFilePath.parse(request.link, explicit: request.isExplicit) != nil {
+                return
+            }
+            if let url = URL(string: request.link),
+               ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
                 UIApplication.shared.open(url)
             }
         }
@@ -266,6 +296,77 @@ struct RelayTerminalRepresentable: UIViewRepresentable {
 }
 
 final class RelayHostTerminalView: TerminalView {
+    /// Bytes sent for hardware-keyboard Shift+Enter when Kitty keyboard reporting
+    /// is not enabled, matching macOS Relay's ESC+CR (`\u{1b}\r`) fallback so TUI/shell
+    /// inputs insert a newline instead of submitting.
+    static let shiftEnterBytes: [UInt8] = [0x1B, 0x0D]
+
+    static func shouldSendShiftEnterNewline(
+        keyCode: UIKeyboardHIDUsage,
+        modifierFlags: UIKeyModifierFlags,
+        hasMarkedText: Bool = false
+    ) -> Bool {
+        guard !hasMarkedText else { return false }
+        guard keyCode == .keyboardReturnOrEnter || keyCode == .keypadEnter else {
+            return false
+        }
+        return modifierFlags.contains(.shift)
+            && !modifierFlags.contains(.command)
+            && !modifierFlags.contains(.control)
+            && !modifierFlags.contains(.alternate)
+    }
+
+    /// Maps a viewport-relative row (`0..<visibleRows`) to the actual buffer line and
+    /// preceding `lookback` rows, accounting for SwiftTerm's scrollback offset (`scrollPosition`).
+    static func resolveBufferRowContext(
+        bufferText: String,
+        visibleRows: Int,
+        viewportRow: Int,
+        scrollPosition: Double,
+        lookback: Int = 24
+    ) -> (rowText: String, previousRows: [String])? {
+        guard visibleRows > 0 else { return nil }
+        var lines = bufferText.components(separatedBy: "\n")
+        if lines.last == "" && lines.count > 1 {
+            lines.removeLast()
+        }
+        guard !lines.isEmpty else { return nil }
+        let clampedViewportRow = max(0, min(visibleRows - 1, viewportRow))
+        let maxScrollback = max(0, lines.count - visibleRows)
+        let clampedPos = min(max(scrollPosition, 0.0), 1.0)
+        let topVisibleRow = Int((Double(maxScrollback) * clampedPos).rounded())
+        let bufferRow = topVisibleRow + clampedViewportRow
+        guard bufferRow >= 0 && bufferRow < lines.count else { return nil }
+        let prevStart = max(0, bufferRow - max(0, lookback))
+        let previousRows = bufferRow > prevStart ? Array(lines[prevStart..<bufferRow]) : []
+        return (lines[bufferRow], previousRows)
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard markedTextRange == nil else {
+            super.pressesBegan(presses, with: event)
+            return
+        }
+        var remaining: Set<UIPress> = []
+        var interceptedShiftEnter = false
+        for press in presses {
+            if let key = press.key,
+               Self.shouldSendShiftEnterNewline(
+                keyCode: key.keyCode,
+                modifierFlags: key.modifierFlags,
+                hasMarkedText: false
+               ) {
+                interceptedShiftEnter = true
+                send(data: Self.shiftEnterBytes[...])
+            } else {
+                remaining.insert(press)
+            }
+        }
+        if !remaining.isEmpty || !interceptedShiftEnter {
+            super.pressesBegan(remaining.isEmpty ? presses : remaining, with: event)
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
     }

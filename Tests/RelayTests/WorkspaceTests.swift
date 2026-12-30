@@ -259,4 +259,92 @@ final class WorkspaceTests:XCTestCase {
         XCTAssertTrue(m.active === plain)
         XCTAssertTrue(m.consoles[2] === plain)
     }
+
+    @MainActor func testBackgroundConsoleChangesDoNotNotifyFullWorkspace() async throws {
+        let suite=UUID().uuidString
+        let store=try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer {store.removePersistentDomain(forName:suite)}
+        let m=Workspace(store:store)
+        let h=Host(id:"bg-host",name:"BG",group:"SSH",address:"192.0.2.11")
+        m.hosts=[h];m.selected=h
+
+        let active=m.makeConsole(h,RemoteSession(kind:.tmux,name:"active",instance:"1-1-$0"),create:false,codex:false)
+        let bg=m.makeConsole(h,RemoteSession(kind:.tmux,name:"bg",instance:"1-2-$1"),create:false,codex:false)
+        let bg2=m.makeConsole(h,RemoteSession(kind:.tmux,name:"bg2",instance:"1-3-$2"),create:false,codex:false)
+        m.consoles=[active,bg,bg2]
+        m.activate(active)
+        defer { for c in m.consoles { c.stop() } }
+
+        var workspaceNotifications=0
+        let cancellable=m.objectWillChange.sink { _ in workspaceNotifications += 1 }
+        defer { cancellable.cancel() }
+
+        let initialUnreadRev=m.sidebarSignals.unreadRevision
+        let initialTitleRev=m.sidebarSignals.titleRevision
+
+        // Background activity transitions (running -> unread -> idle) must NOT broadcast full Workspace.
+        bg.updateActivity(running:true)
+        bg.finishActivity(exited:false)
+        XCTAssertEqual(bg.activity,.unread)
+        bg.onChange?()
+        XCTAssertGreaterThan(m.sidebarSignals.unreadRevision,initialUnreadRev)
+        XCTAssertEqual(workspaceNotifications,0,"Background unread transition must not invalidate entire Workspace")
+
+        bg.acknowledge()
+        XCTAssertEqual(bg.activity,.idle)
+        XCTAssertEqual(workspaceNotifications,0)
+
+        // Background title and termination must NOT broadcast full Workspace when ServerPicker is closed.
+        bg.setTerminalTitle(source:bg.terminal,title:"Background Task | codex")
+        XCTAssertGreaterThan(m.sidebarSignals.titleRevision,initialTitleRev)
+        XCTAssertEqual(workspaceNotifications,0,"Background title change must not invalidate entire Workspace")
+
+        bg.processTerminated(source:bg.terminal,exitCode:0)
+        XCTAssertTrue(bg.ended)
+        XCTAssertEqual(workspaceNotifications,0,"Background process exit must not invalidate entire Workspace when ServerPicker is closed")
+
+        // Active console non-title state updates must NOT broadcast full Workspace.
+        active.sending=true
+        active.info="Uploaded. Remote path copied."
+        active.pendingPaths="/tmp/a.png "
+        active.question=true
+        active.frameSelected=true
+        active.activity = .running
+        active.sending=false
+        active.info=""
+        active.pendingPaths=nil
+        active.question=false
+        active.frameSelected=false
+        XCTAssertEqual(workspaceNotifications,0)
+
+        // Active console displayName change DOES notify Workspace so RelayApp's breadcrumb updates.
+        active.setTerminalTitle(source:active.terminal,title:"Active Task | codex")
+        XCTAssertEqual(workspaceNotifications,1)
+
+        // When ServerPicker popover is open, ended state change notifies Workspace.
+        m.choosingServer=true
+        let beforeExit=workspaceNotifications
+        bg2.processTerminated(source:bg2.terminal,exitCode:0)
+        XCTAssertEqual(workspaceNotifications,beforeExit+1)
+    }
+
+    @MainActor func testPreviewFeedPreservesTimestampOnSameHostListRefresh() throws {
+        let hostA=Host(id:"a",name:"A",group:"")
+        let hostB=Host(id:"b",name:"B",group:"")
+        let s1=RemoteSession(kind:.tmux,name:"s1",instance:"1-1-$0")
+        let s2=RemoteSession(kind:.tmux,name:"s2",instance:"1-2-$1")
+        let feed=PreviewFeed()
+        let t0=Date()
+        feed.prepare(FeedKey(host:hostA,items:[s1],revision:0))
+        feed.receive([s1.id:ScreenPreview("ready")],at:t0)
+        XCTAssertEqual(feed.updated,t0)
+
+        // Adding a session on the same host keeps existing timestamp without blinking "Reading terminal...".
+        feed.prepare(FeedKey(host:hostA,items:[s1,s2],revision:0))
+        XCTAssertEqual(feed.updated,t0)
+
+        // Switching to a different host clears the timestamp.
+        feed.prepare(FeedKey(host:hostB,items:[s1],revision:0))
+        XCTAssertNil(feed.updated)
+    }
 }

@@ -270,10 +270,27 @@ Lowercased path extension:
    - Accept if starts with `~/`, `/`, `./`, `../`, OR (`contains("/") && !ext.isEmpty`), OR `ext` in `["dmg","zip","tar","gz","tgz","7z","rar","pdf","doc","docx","xlsx","xls","csv","ppt","pptx","txt","md","json","mp4","mov","mp3","svg"]`, OR `RemotePreview.kind(path) != nil`.
    - Otherwise return `nil` (so strings like `2026/12/17` are rejected).
 
-### 6.2 `resolve(link, explicit, row, offset)`
+### 6.2 `resolve(link, explicit, row, offset, previousRows: [], isDimOrItalic: false)`
+- First evaluate `isThinkingContext(row, previousRows: previousRows, isDimOrItalic: isDimOrItalic)`. If `true`, immediately return `nil` (suppressing both implicit and explicit OSC-8 file paths while preserving ordinary `http`/`https`/`mailto` links).
 - If `link` is present and (`explicit` or `link.contains("://")`), return `parse(link, explicit: explicit)` directly (e.g., an explicit `https://...` OSC-8 hyperlink returns `nil` without falling through to row text).
 - Tokenize `row` with `(?:"([^"]+)"|'([^']+)'|\`([^\`]+)\`|[^\s\[\]<>(){}「」【】（）。，、；：“”"'`]+)` and evaluate the match containing UTF-16 `offset` (capture groups 1..3 first, then full match).
 - Fallback to `link.flatMap { parse($0) }`.
+
+### 6.3 `isThinkingContext(row, previousRows: [], isDimOrItalic: false)`
+Detects whether a terminal row sits in an LLM thinking / reasoning / tool-trace layer so file paths inside collapsed or expanded thought summaries do not show a pointing hand or trigger file previews. Rules are evaluated strictly in order:
+1. **Style layer**: If `isDimOrItalic == true` (SGR 2 dim / SGR 3 italic / muted gray `ansi256(8)`, `ansi256(240...247)`, or low-saturation gray RGB `hi - lo <= 18 && lo >= 90 && hi <= 170`, never `.defaultColor`) → return `true`.
+2. **Direct tool-tree line (`isDirectToolTreeLine`)**: Strip leading space/tab. If prefixed with `"└ "`, `"├ "`, `"⎿ "`, `"╰ "`, or equal to `"├"`, `"└"`, `"⎿"` → return `true` (excludes `├──` / `└──` so `tree` command output is not suppressed).
+3. **Single-line thinking / tool header (`isThinkingBlockHeader`)**: Strip leading space/tab and at most one leading marker scalar (Braille spinner `U+2800...U+28FF` or `•◦‣∙·▸▾▶▼▷▽*✳✻✽✶✢●⏺`) plus whitespace to obtain `(hadMarker, body)` and `lower = body.lowercased()`:
+   - Thought / thinking headers (with or without marker): `lower` is `"thought"` or starts with `"thought for "`, `"thought ("`, `"thought:"`; or starts with `"thinking"` followed by end-of-string or a character in `" .…(:-—"`; or `body` starts with `"已思考"`, `"思考中"`, `"思考过程"`, `"正在思考"` → return `true`.
+   - Tool summary headers (**requires `hadMarker == true`** so normal prose is never excluded): `lower` is `"explored"` or starts with `"explored "`, `"explored("`, or starts with any of `["read ", "read(", "searched ", "searched(", "edited ", "edited(", "edit(", "ran ", "ran(", "used ", "used(", "write(", "grep(", "glob(", "bash("]` → return `true`.
+4. **Vertical bar continuation line (`isThinkingBarLine` + `hasThinkingAncestor`)**:
+   - `isThinkingBarLine`: strip leading space/tab; must equal `"│"` or start with `"│ "`, AND the remainder after the leading `"│"` must NOT contain `"│"` (excludes box-drawing table rows like `"│ file │ ok │"` / `"│ file │"`) and must NOT contain `"├──"` or `"└──"` (excludes `tree` non-final branch rows like `"│   ├── ..."` / `"│   └── ..."`).
+   - When `isThinkingBarLine(row)` is `true`, return `hasThinkingAncestor(previousRows)`: scan `previousRows` in reverse (skip at most 2 consecutive whitespace-only lines; return `false` on shell prompt `"$ "`/`"% "`/`"❯ "`; return `true` on `isThinkingBlockHeader` or `isDirectToolTreeLine`; continue on `isThinkingBarLine` or `leadingIndent > 0`; otherwise return `false`).
+5. **Multi-line thinking block lookback**: Only when `leadingIndent(row) > 0` (`" "` = +1, `"\t"` = +4) and `previousRows` is non-empty, scan `previousRows` in reverse (up to 24 preceding rows):
+   - More than 2 consecutive whitespace-only lines → return `false`.
+   - First non-empty line at index `idx` with `prevIndent < rowIndent`: if it matches Rule 2 or Rule 3 → return `true`; if `isThinkingBarLine(prev)` → return `hasThinkingAncestor(previousRows[..<idx])`; otherwise → return `false`.
+   - Any peer/deeper line starting with `"$ "`, `"% "`, or `"❯ "` → return `false`.
+   - If scan finishes without match → return `false`.
 
 ---
 

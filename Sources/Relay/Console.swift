@@ -1,7 +1,12 @@
 import AppKit
 import SwiftUI
 import SwiftTerm
+import Observation
 import os
+
+@MainActor @Observable final class ConsoleIdleClock {
+    var revision=0
+}
 
 @MainActor final class Console: NSObject, ObservableObject, Identifiable, LocalProcessTerminalViewDelegate {
     let id = UUID()
@@ -13,13 +18,14 @@ import os
     let terminal: RelayTerminal
     var inputRevision=0
     private(set) var lastAction=Date()
-    func restoreLastAction(_ date:Date) { lastAction=min(Date(),date) }
+    let idleClock=ConsoleIdleClock()
+    func restoreLastAction(_ date:Date) { lastAction=min(Date(),date); idleClock.revision &+= 1 }
     func recordAction() {
         let now=Date()
         let stale=now.timeIntervalSince(lastAction) >= 60
         lastAction=now
         if stale {
-            DispatchQueue.main.async { [weak self] in self?.objectWillChange.send() }
+            DispatchQueue.main.async { [weak self] in self?.idleClock.revision &+= 1 }
         }
         onAction?()
     }
@@ -426,12 +432,24 @@ import os
         } else {
             disconnected = false
         }
+        if let uploadTask {
+            uploadTask.cancel()
+            self.uploadTask=nil
+        }
+        uploadMeter.finish(success:false)
+        if sending {sending=false}
         finishActivity(exited:true);ended=true;connected=false;question=false;onChange?()
         onSessionChange?()
         if needsNegotiation { onNeedsNegotiation?() }
     }
     func processFailedToStart(source:TerminalView,error:LocalProcessError) {
         guard !ended else {return}
+        if let uploadTask {
+            uploadTask.cancel()
+            self.uploadTask=nil
+        }
+        uploadMeter.finish(success:false)
+        if sending {sending=false}
         if isLocal {info=tr("Could not start the local shell. Check your account’s login shell.")}
         disconnected = !isLocal && item.kind != .plain
         finishActivity(exited:true);ended=true;onChange?()
@@ -462,31 +480,74 @@ private extension Character {
 }
 
 struct TerminalPanel: NSViewRepresentable {
+    struct Config: Equatable {
+        let consoleID: UUID
+        let size: Double
+        let fontFamily: String
+        let lineHeight: Double
+        let backgroundRGB: Int
+        let opacity: Double
+        let padding: TerminalPadding
+    }
+    final class Coordinator {
+        var applied: Config?
+        var applyCount = 0
+    }
     let console:Console
     let size:Double
     let fontFamily:String
     let lineHeight:Double
-    let background:NSColor
+    let backgroundRGB:Int
     let opacity:Double
     let padding:TerminalPadding
     let back:()->Void
+    var config: Config {
+        Config(consoleID:console.id,size:size,fontFamily:fontFamily,lineHeight:lineHeight,
+               backgroundRGB:backgroundRGB,opacity:opacity,padding:padding)
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context:Context) -> NSView {
         // Keep the current terminal size until SwiftUI supplies the actual panel bounds.
         let container=TerminalSurround(frame:.zero)
-        container.updateBackground(background,opacity:opacity,padding:padding)
+        container.updateBackground(TerminalTheme.rgb(backgroundRGB),opacity:opacity,padding:padding)
         let term=console.terminal
         term.removeFromSuperview()
         container.console=console;container.back=back;console.surround=container
         term.autoresizingMask=[]
         container.addSubview(term)
+        context.coordinator.applied=config
         return container
     }
-    func updateNSView(_ nsView:NSView,context:Context) {
-        console.resizeFont(size,family:fontFamily,lineHeight:lineHeight)
-        if let surround=nsView as? TerminalSurround {
-            surround.updateBackground(background,opacity:opacity,padding:padding)
-            if !console.started {surround.prepareTerminal()}
+    func applyUpdate(to nsView:NSView,coordinator:Coordinator) {
+        guard let surround=nsView as? TerminalSurround else {return}
+        surround.back=back
+        let switchedConsole = surround.console !== console
+        if switchedConsole {
+            if let previous=surround.console {
+                if previous.surround === surround { previous.surround=nil }
+                if previous.terminal.superview === surround { previous.terminal.removeFromSuperview() }
+            }
+            let term=console.terminal
+            if term.superview !== surround {
+                term.removeFromSuperview()
+                term.autoresizingMask=[]
+                surround.addSubview(term)
+            }
+            surround.console=console
+            console.surround=surround
         }
+        let next=config
+        if switchedConsole || coordinator.applied != next {
+            coordinator.applied=next
+            coordinator.applyCount += 1
+            console.resizeFont(size,family:fontFamily,lineHeight:lineHeight)
+            surround.updateBackground(TerminalTheme.rgb(backgroundRGB),opacity:opacity,padding:padding)
+            if switchedConsole { surround.fitTerminal() }
+        }
+        if !console.started {surround.prepareTerminal()}
+    }
+    func updateNSView(_ nsView:NSView,context:Context) {
+        applyUpdate(to:nsView,coordinator:context.coordinator)
     }
     func sizeThatFits(_ proposal:ProposedViewSize,nsView:NSView,context:Context) -> CGSize? {
         proposal.replacingUnspecifiedDimensions(by:CGSize(width:760,height:500))

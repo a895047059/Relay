@@ -492,13 +492,22 @@ class TerminalFilePath {
   }
 
   /// Resolves a file path from an optional link and terminal [row] at [offset],
-  /// matching macOS Relay 1.8.7 `TerminalFilePath.resolve(_:)`.
+  /// matching macOS Relay `TerminalFilePath.resolve(_:)`.
   static String? resolve({
     String? link,
     bool explicit = false,
     required String row,
     required int offset,
+    List<String> previousRows = const [],
+    bool isDimOrItalic = false,
   }) {
+    if (isThinkingContext(
+      row,
+      previousRows: previousRows,
+      isDimOrItalic: isDimOrItalic,
+    )) {
+      return null;
+    }
     if (link != null && (explicit || link.contains('://'))) {
       return parse(link, explicit: explicit);
     }
@@ -522,6 +531,227 @@ class TerminalFilePath {
   }
 
   /// Convenience helper for tapping inside a terminal [row] without an explicit OSC 8 link.
-  static String? resolveInRow(String row, int offset) =>
-      resolve(row: row, offset: offset);
+  static String? resolveInRow(
+    String row,
+    int offset, {
+    List<String> previousRows = const [],
+    bool isDimOrItalic = false,
+  }) =>
+      resolve(
+        row: row,
+        offset: offset,
+        previousRows: previousRows,
+        isDimOrItalic: isDimOrItalic,
+      );
+
+  static const Set<int> _thinkingMarkerRunes = {
+    0x2022, // •
+    0x25E6, // ◦
+    0x2023, // ‣
+    0x2219, // ∙
+    0x00B7, // ·
+    0x25B8, // ▸
+    0x25BE, // ▾
+    0x25B6, // ▶
+    0x25BC, // ▼
+    0x25B7, // ▷
+    0x25BD, // ▽
+    0x002A, // *
+    0x2733, // ✳
+    0x273B, // ✻
+    0x273D, // ✽
+    0x2736, // ✶
+    0x2722, // ✢
+    0x25CF, // ●
+    0x23FA, // ⏺
+  };
+
+  static const List<String> _directToolTreePrefixes = [
+    '└ ',
+    '├ ',
+    '⎿ ',
+    '╰ ',
+  ];
+
+  static const Set<String> _directToolTreeExact = {'├', '└', '⎿'};
+
+  static const List<String> _toolHeaderVerbs = [
+    'read ',
+    'read(',
+    'searched ',
+    'searched(',
+    'edited ',
+    'edited(',
+    'edit(',
+    'ran ',
+    'ran(',
+    'used ',
+    'used(',
+    'write(',
+    'grep(',
+    'glob(',
+    'bash(',
+  ];
+
+  /// Detects whether a terminal [row] sits in an LLM thinking / reasoning /
+  /// tool-trace layer so file paths inside collapsed or expanded thought
+  /// summaries do not trigger file previews. Matches macOS `TerminalFilePath.isThinkingContext`.
+  static bool isThinkingContext(
+    String row, {
+    List<String> previousRows = const [],
+    bool isDimOrItalic = false,
+  }) {
+    if (isDimOrItalic) return true;
+    if (_isDirectToolTreeLine(row) || _isThinkingBlockHeader(row)) return true;
+    if (_isThinkingBarLine(row)) {
+      return _hasThinkingAncestor(previousRows, previousRows.length);
+    }
+    final rowIndent = _leadingIndent(row);
+    if (rowIndent <= 0 || previousRows.isEmpty) return false;
+
+    var consecutiveBlanks = 0;
+    for (var i = previousRows.length - 1; i >= 0; i--) {
+      final prev = previousRows[i];
+      if (prev.trim().isEmpty) {
+        consecutiveBlanks += 1;
+        if (consecutiveBlanks > 2) return false;
+        continue;
+      }
+      consecutiveBlanks = 0;
+      final prevIndent = _leadingIndent(prev);
+      if (prevIndent < rowIndent) {
+        if (_isThinkingBlockHeader(prev) || _isDirectToolTreeLine(prev)) {
+          return true;
+        }
+        if (_isThinkingBarLine(prev)) {
+          return _hasThinkingAncestor(previousRows, i);
+        }
+        return false;
+      }
+      if (_isShellPromptLine(prev)) {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  static int _leadingIndent(String row) {
+    var count = 0;
+    for (final rune in row.runes) {
+      if (rune == 0x20) {
+        count += 1;
+      } else if (rune == 0x09) {
+        count += 4;
+      } else {
+        break;
+      }
+    }
+    return count;
+  }
+
+  static String _trimLeadingSpacesAndTabs(String row) {
+    var i = 0;
+    while (i < row.length && (row.codeUnitAt(i) == 0x20 || row.codeUnitAt(i) == 0x09)) {
+      i++;
+    }
+    return row.substring(i);
+  }
+
+  static bool _isThinkingMarkerRune(int rune) {
+    if (rune >= 0x2800 && rune <= 0x28FF) return true;
+    return _thinkingMarkerRunes.contains(rune);
+  }
+
+  static (bool, String) _stripLeadingMarker(String trimmed) {
+    if (trimmed.isEmpty) return (false, trimmed);
+    final firstRune = trimmed.runes.first;
+    if (!_isThinkingMarkerRune(firstRune)) return (false, trimmed);
+    final firstLen = firstRune > 0xFFFF ? 2 : 1;
+    final rest = _trimLeadingSpacesAndTabs(trimmed.substring(firstLen));
+    return (true, rest);
+  }
+
+  static bool _isDirectToolTreeLine(String row) {
+    final trimmed = _trimLeadingSpacesAndTabs(row);
+    for (final prefix in _directToolTreePrefixes) {
+      if (trimmed.startsWith(prefix)) return true;
+    }
+    return _directToolTreeExact.contains(trimmed);
+  }
+
+  static bool _isThinkingBarLine(String row) {
+    final trimmed = _trimLeadingSpacesAndTabs(row);
+    if (trimmed != '│' && !trimmed.startsWith('│ ')) return false;
+    final rest = trimmed.substring(1);
+    if (rest.contains('│') || rest.contains('├──') || rest.contains('└──')) {
+      return false;
+    }
+    return true;
+  }
+
+  static bool _hasThinkingAncestor(List<String> previousRows, int endExclusive) {
+    var consecutiveBlanks = 0;
+    for (var i = endExclusive - 1; i >= 0; i--) {
+      final prev = previousRows[i];
+      if (prev.trim().isEmpty) {
+        consecutiveBlanks += 1;
+        if (consecutiveBlanks > 2) return false;
+        continue;
+      }
+      consecutiveBlanks = 0;
+      if (_isShellPromptLine(prev)) return false;
+      if (_isThinkingBlockHeader(prev) || _isDirectToolTreeLine(prev)) {
+        return true;
+      }
+      if (_isThinkingBarLine(prev) || _leadingIndent(prev) > 0) {
+        continue;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  static bool _isThinkingBlockHeader(String row) {
+    final trimmed = _trimLeadingSpacesAndTabs(row);
+    if (trimmed.isEmpty) return false;
+    final (hadMarker, body) = _stripLeadingMarker(trimmed);
+    final lower = body.toLowerCase();
+
+    if (lower.startsWith('thought for ') ||
+        lower == 'thought' ||
+        lower.startsWith('thought (') ||
+        lower.startsWith('thought:')) {
+      return true;
+    }
+    if (lower.startsWith('thinking')) {
+      final tail = lower.substring('thinking'.length);
+      if (tail.isEmpty || ' .…(:-—'.contains(tail[0])) {
+        return true;
+      }
+    }
+    if (body.startsWith('已思考') ||
+        body.startsWith('思考中') ||
+        body.startsWith('思考过程') ||
+        body.startsWith('正在思考')) {
+      return true;
+    }
+
+    if (!hadMarker) return false;
+    if (lower == 'explored' ||
+        lower.startsWith('explored ') ||
+        lower.startsWith('explored(')) {
+      return true;
+    }
+    for (final verb in _toolHeaderVerbs) {
+      if (lower.startsWith(verb)) return true;
+    }
+    return false;
+  }
+
+  static bool _isShellPromptLine(String row) {
+    final trimmed = _trimLeadingSpacesAndTabs(row);
+    return trimmed.startsWith(r'$ ') ||
+        trimmed.startsWith('% ') ||
+        trimmed.startsWith('❯ ');
+  }
 }

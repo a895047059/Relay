@@ -40,13 +40,30 @@ enum TerminalClipboard {
 
 final class RelayTerminal:LocalProcessTerminalView {
     weak var owner:Console?
+    var pressedMouseButtonsProvider: () -> Int = { NSEvent.pressedMouseButtons }
     private var lastCursorCell = (-1, -1)
     private var lastCursorHand = false
     private var lastCursorTime: TimeInterval = 0
     override func pointerCursor(at point:NSPoint,modifiers:NSEvent.ModifierFlags)->NSCursor {
         let normal=super.pointerCursor(at:point,modifiers:modifiers)
-        guard normal !== NSCursor.pointingHand,visibleRect.contains(point),let owner,owner.localSelection==false,
-              modifiers.intersection([.shift,.option,.control,.command]).isEmpty,NSEvent.pressedMouseButtons==0 else {
+        let base=super.pointerCursor(modifiers:modifiers)
+        guard visibleRect.contains(point),let owner,owner.localSelection==false,
+              pressedMouseButtonsProvider()==0 else {
+            lastCursorCell=(-1,-1);lastCursorHand=false;lastCursorTime=0
+            return normal
+        }
+        // Suppress SwiftTerm's pointing hand (e.g. OSC 8 or Cmd-hover) for file paths
+        // inside an LLM thinking/dim layer while keeping normal web URLs clickable.
+        if normal === NSCursor.pointingHand {
+            if let hit=relayFileHit(at:point,implicit:true),
+               TerminalFilePath.isThinkingContext(row:hit.row,previousRows:hit.previousRows,isDimOrItalic:hit.isDimOrItalic),
+               hit.link.flatMap({ TerminalFilePath.parse($0,explicit:hit.explicit) }) != nil ||
+               TerminalFilePath.resolve((hit.link,hit.explicit,hit.row,hit.offset)) != nil {
+                return base
+            }
+            return normal
+        }
+        guard modifiers.intersection([.shift,.option,.control,.command]).isEmpty else {
             lastCursorCell=(-1,-1);lastCursorHand=false;lastCursorTime=0
             return normal
         }
@@ -65,35 +82,83 @@ final class RelayTerminal:LocalProcessTerminalView {
         return super.pointerShowsHand(overLink:link,isExplicit:isExplicit)
     }
     private var fileClick:String?
+    private var clickInThinkingContext = false
     override func mouseDown(with event:NSEvent) {
         fileClick=nil
-        if event.clickCount==1,event.modifierFlags.intersection([.command,.shift,.option,.control]).isEmpty,
-           owner?.localSelection==false,let hit=relayFileHit(at:convert(event.locationInWindow,from:nil)) {
-            fileClick=TerminalFilePath.resolve(hit)
+        clickInThinkingContext=false
+        if event.clickCount==1,owner?.localSelection==false {
+            let point=convert(event.locationInWindow,from:nil)
+            if let hit=relayFileHit(at:point) {
+                clickInThinkingContext=TerminalFilePath.isThinkingContext(
+                    row:hit.row,previousRows:hit.previousRows,isDimOrItalic:hit.isDimOrItalic)
+                if !clickInThinkingContext,
+                   event.modifierFlags.intersection([.command,.shift,.option,.control]).isEmpty {
+                    fileClick=TerminalFilePath.resolve(hit)
+                }
+            }
         }
         super.mouseDown(with:event)
     }
     override func mouseDragged(with event:NSEvent) {
         fileClick=nil
+        clickInThinkingContext=false
         super.mouseDragged(with:event)
     }
     override func mouseUp(with event:NSEvent) {
         super.mouseUp(with:event)
-        defer {fileClick=nil}
+        defer {fileClick=nil;clickInThinkingContext=false}
         guard let path=fileClick,bounds.contains(convert(event.locationInWindow,from:nil)) else {return}
         owner?.openFiles(path)
     }
     override func requestOpenLink(source:TerminalView, request:TerminalLinkRequest) {
         fileClick=nil
-        if let path=TerminalFilePath.parse(request.link,explicit:request.isExplicit) {owner?.openFiles(path)}
-        else if let scheme=URL(string:request.link)?.scheme?.lowercased(),["http","https","mailto"].contains(scheme) {
+        if let path=TerminalFilePath.parse(request.link,explicit:request.isExplicit) {
+            guard !clickInThinkingContext else {return}
+            owner?.openFiles(path)
+        } else if let scheme=URL(string:request.link)?.scheme?.lowercased(),["http","https","mailto"].contains(scheme) {
             super.requestOpenLink(source:source,request:request)
         }
     }
     func copySelection(to board:NSPasteboard)->Bool {
-        guard let text=getSelection(),!text.isEmpty else {return false}
+        guard selectionActive,let text=getSelection(),!text.isEmpty else {return false}
         board.clearContents()
         return board.setString(text,forType:.string)
+    }
+    override func copy(_ sender:Any) {
+        if copySelection(to:.general) {selectNone()}
+        else {NSSound.beep()}
+    }
+    override func validateUserInterfaceItem(_ item:NSValidatedUserInterfaceItem)->Bool {
+        if item.action == #selector(copy(_:)) {
+            return selectionActive && !(getSelection()?.isEmpty ?? true)
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+    override func menu(for event:NSEvent)->NSMenu? {
+        let menu=NSMenu()
+        let copyTitle=Self.standardEditMenuTitle(for:#selector(copy(_:)),fallback:"Copy")
+        let pasteTitle=Self.standardEditMenuTitle(for:#selector(paste(_:)),fallback:"Paste")
+        let selectAllTitle=Self.standardEditMenuTitle(for:#selector(selectAll(_:)),fallback:"Select All")
+        let copyItem=NSMenuItem(title:copyTitle,action:#selector(copy(_:)),keyEquivalent:"")
+        copyItem.target=self
+        let pasteItem=NSMenuItem(title:pasteTitle,action:#selector(paste(_:)),keyEquivalent:"")
+        pasteItem.target=self
+        let selectAllItem=NSMenuItem(title:selectAllTitle,action:#selector(selectAll(_:)),keyEquivalent:"")
+        selectAllItem.target=self
+        menu.addItem(copyItem)
+        menu.addItem(pasteItem)
+        menu.addItem(.separator())
+        menu.addItem(selectAllItem)
+        return menu
+    }
+    private static func standardEditMenuTitle(for action:Selector,fallback:String)->String {
+        guard let mainMenu=NSApp?.mainMenu else {return fallback}
+        for top in mainMenu.items {
+            if let item=top.submenu?.items.first(where:{ $0.action == action }),!item.title.isEmpty {
+                return item.title
+            }
+        }
+        return fallback
     }
     override func paste(_ sender:Any) {
         guard let owner,!owner.ended else {return}

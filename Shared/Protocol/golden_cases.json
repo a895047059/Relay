@@ -246,6 +246,182 @@
       "expected": null
     }
   ],
+  "terminalFilePathThinkingContext": [
+    {
+      "row": "Sources/Relay/Console.swift",
+      "previousRows": [],
+      "isDimOrItalic": true,
+      "expected": true
+    },
+    {
+      "row": "• Thought for 12s about Sources/Relay/Console.swift",
+      "previousRows": [],
+      "isDimOrItalic": false,
+      "expected": true
+    },
+    {
+      "row": "⠋ Thinking about Sources/Relay/TerminalKeys.swift",
+      "previousRows": [],
+      "isDimOrItalic": false,
+      "expected": true
+    },
+    {
+      "row": "• 已思考 5 秒",
+      "previousRows": [],
+      "isDimOrItalic": false,
+      "expected": true
+    },
+    {
+      "row": "• Explored Sources/Relay/Console.swift",
+      "previousRows": [],
+      "isDimOrItalic": false,
+      "expected": true
+    },
+    {
+      "row": "• Read Sources/Relay/Console.swift",
+      "previousRows": [],
+      "isDimOrItalic": false,
+      "expected": true
+    },
+    {
+      "row": "⏺ Read(Sources/Relay/Console.swift)",
+      "previousRows": [],
+      "isDimOrItalic": false,
+      "expected": true
+    },
+    {
+      "row": "  └ Read Sources/Relay/Console.swift",
+      "previousRows": [],
+      "isDimOrItalic": false,
+      "expected": true
+    },
+    {
+      "row": "  ⎿  Read 120 lines from Sources/Relay/Console.swift",
+      "previousRows": [],
+      "isDimOrItalic": false,
+      "expected": true
+    },
+    {
+      "row": "  Inspecting Sources/Relay/TerminalKeys.swift",
+      "previousRows": ["▸ Thought for 8s", "  First checking input routing."],
+      "isDimOrItalic": false,
+      "expected": true
+    },
+    {
+      "row": "  Second paragraph: Sources/Relay/Hosts.swift",
+      "previousRows": ["▾ Thought for 12s", "  First paragraph.", ""],
+      "isDimOrItalic": false,
+      "expected": true
+    },
+    {
+      "row": "Modified Sources/Relay/Console.swift",
+      "previousRows": [],
+      "isDimOrItalic": false,
+      "expected": false
+    },
+    {
+      "row": "Edited Sources/Relay/Console.swift to fix copy",
+      "previousRows": [],
+      "isDimOrItalic": false,
+      "expected": false
+    },
+    {
+      "row": "Read Sources/Relay/Console.swift for details",
+      "previousRows": [],
+      "isDimOrItalic": false,
+      "expected": false
+    },
+    {
+      "row": "• 本地安装包：~/Downloads/示例文稿_0.6.6_aarch64.dmg，已完成",
+      "previousRows": [],
+      "isDimOrItalic": false,
+      "expected": false
+    },
+    {
+      "row": "Sources/Relay/Hosts.swift:42:10: error: cannot find 'foo'",
+      "previousRows": [],
+      "isDimOrItalic": false,
+      "expected": false
+    },
+    {
+      "row": "├── Sources/Relay/Console.swift",
+      "previousRows": [],
+      "isDimOrItalic": false,
+      "expected": false
+    },
+    {
+      "row": "Modified Sources/Relay/Console.swift",
+      "previousRows": ["• Thought for 5s", "  Checking Sources/Relay/Hosts.swift", ""],
+      "isDimOrItalic": false,
+      "expected": false
+    },
+    {
+      "row": "  - Sources/Relay/Console.swift",
+      "previousRows": ["• Thought for 5s", "  Checking Sources/Relay/Hosts.swift", "", "Changed files:"],
+      "isDimOrItalic": false,
+      "expected": false
+    },
+    {
+      "row": "\tmodified:   Sources/Relay/Hosts.swift",
+      "previousRows": ["$ git status", "Changes not staged for commit:"],
+      "isDimOrItalic": false,
+      "expected": false
+    },
+    {
+      "row": "│   ├── Sources/Relay/Console.swift",
+      "previousRows": [],
+      "isDimOrItalic": false,
+      "expected": false
+    },
+    {
+      "row": "│   └── Sources/Relay/TerminalKeys.swift",
+      "previousRows": [],
+      "isDimOrItalic": false,
+      "expected": false
+    },
+    {
+      "row": "│ Sources/Relay/Console.swift │ modified │",
+      "previousRows": [],
+      "isDimOrItalic": false,
+      "expected": false
+    },
+    {
+      "row": "│ Sources/Relay/Console.swift │",
+      "previousRows": [],
+      "isDimOrItalic": false,
+      "expected": false
+    },
+    {
+      "row": "│ Sources/Relay/StandaloneQuote.swift",
+      "previousRows": [],
+      "isDimOrItalic": false,
+      "expected": false
+    },
+    {
+      "row": "│ Sources/Relay/Console.swift │ modified │",
+      "previousRows": ["• Thought for 5s", "  Checking files", ""],
+      "isDimOrItalic": false,
+      "expected": false
+    },
+    {
+      "row": "│   ├── Sources/Relay/Console.swift",
+      "previousRows": ["• Thought for 5s", "  Checking tree", ""],
+      "isDimOrItalic": false,
+      "expected": false
+    },
+    {
+      "row": "  │ Sources/Relay/TerminalPaste.swift",
+      "previousRows": ["• Explored", "  └ Read Sources/Relay/Console.swift"],
+      "isDimOrItalic": false,
+      "expected": true
+    },
+    {
+      "row": "│ Checking Sources/Relay/TerminalPaste.swift",
+      "previousRows": ["• Thought for 5s", "│ First thought line"],
+      "isDimOrItalic": false,
+      "expected": true
+    }
+  ],
   "previewKindAndDetect": [
     {"path": "说明.HTML", "prefixBase64": "", "expectedKind": "html", "expectedDetect": "html"},
     {"path": "照片.HEIC", "prefixBase64": "", "expectedKind": "image", "expectedDetect": "image"},

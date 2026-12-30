@@ -264,6 +264,35 @@ void main() {
     }
   });
 
+  test('golden: terminalFilePathThinkingContext', () {
+    final cases = (golden['terminalFilePathThinkingContext'] as List)
+        .cast<Map<String, dynamic>>();
+    expect(cases, isNotEmpty);
+    for (final item in cases) {
+      expect(
+        TerminalFilePath.isThinkingContext(
+          item['row'] as String,
+          previousRows:
+              ((item['previousRows'] as List?) ?? const []).cast<String>(),
+          isDimOrItalic: (item['isDimOrItalic'] as bool?) ?? false,
+        ),
+        equals(item['expected']),
+        reason:
+            'isThinkingContext(${item['row']}, prev=${item['previousRows']}, dim=${item['isDimOrItalic']})',
+      );
+    }
+    // Thinking context suppresses both implicit and explicit OSC-8 file links
+    expect(
+      TerminalFilePath.resolve(
+        link: 'file:///tmp/Console.swift',
+        explicit: true,
+        row: '  └ Read Sources/Relay/Console.swift',
+        offset: 12,
+      ),
+      isNull,
+    );
+  });
+
   test('golden: previewKindAndDetect', () {
     for (final item in (golden['previewKindAndDetect'] as List)
         .cast<Map<String, dynamic>>()) {

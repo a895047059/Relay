@@ -26,7 +26,7 @@ struct CardGrid:View {
                 Spacer()
                 if pages>1 {
                     Tool("chevron.left",tr("Previous Page")){page=Self.stepPage(page,delta:-1,pages:pages)}.disabled(current==0)
-                    Text("\(current+1) / \(pages)")
+                    Text("\(current+1) / \(pages)").monospacedDigit()
                     Tool("chevron.right",tr("Next Page")){page=Self.stepPage(page,delta:1,pages:pages)}.disabled(current+1>=pages)
                 }
                 Button {live.toggle()} label:{
@@ -35,12 +35,12 @@ struct CardGrid:View {
             }.font(.system(size:12)).foregroundStyle(chrome.quiet).frame(height:29)
             LazyVGrid(columns:[GridItem(.adaptive(minimum:312,maximum:690),spacing:16)],spacing:16) {
                 ForEach(shown) { entry in
-                    let opened=m.consoles.contains{$0.host.sameDestination(as:host) && $0.item.id==entry.id && !$0.ended}
-                    SessionCard(base:m.presented(entry,on:host),slot:live ? feed.slot(entry,on:host):nil,
-                                theme:m.theme,opened:opened,hidden:!live,offline:feed.offline) {m.open(host,$0)}
+                    let openConsole=m.consoles.last{$0.host.sameDestination(as:host) && $0.item.id==entry.id}
+                    SessionCardHost(base:entry,openConsole:openConsole,slot:live ? feed.slot(entry,on:host):nil,
+                                    theme:m.theme,hidden:!live,offline:feed.offline) {m.open(host,$0)}
                         .modifier(SessionOptions(target:.init(host:host,entry:entry),card:true))
                 }
-            }
+            }.transaction { $0.animation = nil }
         }
         .task(id:key){if let key {await feed.run(key)}}
         .onChange(of:pages) { _,next in
@@ -51,6 +51,41 @@ struct CardGrid:View {
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didDeminiaturizeNotification)) {_ in visible=true}
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didHideNotification)) {_ in visible=false}
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didUnhideNotification)) {_ in visible=true}
+    }
+}
+
+private struct SessionCardHost:View {
+    let base:RemoteSession
+    let openConsole:Console?
+    let slot:PreviewSlot?
+    let theme:TerminalTheme
+    let hidden:Bool
+    let offline:Bool
+    let action:(RemoteSession)->Void
+    var body:some View {
+        if let openConsole {
+            ObservedSessionCard(base:base,console:openConsole,slot:slot,theme:theme,hidden:hidden,offline:offline,action:action)
+        } else {
+            SessionCard(base:base,slot:slot,theme:theme,opened:false,hidden:hidden,offline:offline,action:action)
+        }
+    }
+}
+
+private struct ObservedSessionCard:View {
+    let base:RemoteSession
+    @ObservedObject var console:Console
+    let slot:PreviewSlot?
+    let theme:TerminalTheme
+    let hidden:Bool
+    let offline:Bool
+    let action:(RemoteSession)->Void
+    var body:some View {
+        let opened = !console.ended
+        let presented:RemoteSession = {
+            guard opened,let title=RemoteSession.taskName(console.title) else {return base}
+            var view=base;view.taskTitle=title;return view
+        }()
+        SessionCard(base:presented,slot:slot,theme:theme,opened:opened,hidden:hidden,offline:offline,action:action)
     }
 }
 
@@ -104,7 +139,8 @@ private struct SessionCard:View {
                     if !hidden {
                         let activity=offline ? nil:preview?.localizedStatus
                         Text(activity ?? "").font(.system(size:12,weight:.medium)).lineLimit(1)
-                            .foregroundStyle(preview?.status=="待回复" ? Color.orange:chrome.jade).minimumScaleFactor(0.8).frame(maxWidth:96,alignment:.trailing)
+                            .foregroundStyle(preview?.status=="待回复" ? Color.orange:chrome.jade).minimumScaleFactor(0.75)
+                            .frame(width:72,alignment:.trailing)
                     }
                     Image(systemName:"arrow.up.left.and.arrow.down.right").font(.system(size:12)).foregroundStyle(hovered ? chrome.brand:chrome.quiet)
                 }.padding(.leading,15).padding(.trailing,46).frame(height:52)
@@ -126,16 +162,17 @@ private struct SessionCard:View {
                     Spacer(minLength:2)
                     if !offline,let progress=preview?.percent {
                         ProgressView(value:Double(progress),total:100).progressViewStyle(.linear).frame(width:74)
-                        Text("\(progress)%").monospacedDigit()
+                        Text("\(progress)%").monospacedDigit().frame(minWidth:32,alignment:.trailing)
                     } else if !offline,let elapsed=preview?.time {
                         Image(systemName:"clock")
                         Text(elapsed).monospacedDigit()
                     } else if opened {Text(tr("Open here"))}
                     else {Text(entry.connected ? tr("Attached"):tr("Detached"))}
                 }.font(.system(size:12)).monospacedDigit().lineLimit(1).foregroundStyle(chrome.quiet).padding(.horizontal,15).frame(height:37)
-            }.frame(minWidth:0,maxWidth:.infinity).contentShape(Rectangle())
+            }.frame(minWidth:0,maxWidth:.infinity).frame(height:hidden ? 89:263).contentShape(Rectangle())
                 .background(chrome.card,in:RoundedRectangle(cornerRadius:14))
                 .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(hovered ? chrome.brand.opacity(0.6):chrome.line))
+                .transaction { $0.animation = nil }
         }.buttonStyle(.plain).onHover {hovered=$0}
             .accessibilityLabel(tr("Open {0}, {1}, {2}", entry.displayName, entry.detail, preview?.localizedStatus ?? entry.program))
     }

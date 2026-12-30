@@ -30,6 +30,19 @@ struct TerminalWorkspaceScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             topStatusBar
+                .gesture(
+                    DragGesture(minimumDistance: 36, coordinateSpace: .local)
+                        .onEnded { value in
+                            let dx = value.translation.width
+                            let dy = abs(value.translation.height)
+                            guard dy < 40 else { return }
+                            if dx > 50 {
+                                switchAdjacentSession(delta: -1)
+                            } else if dx < -50 {
+                                switchAdjacentSession(delta: 1)
+                            }
+                        }
+                )
 
             if session.isDemo {
                 demoBanner
@@ -82,21 +95,6 @@ struct TerminalWorkspaceScreen: View {
                 .padding(.horizontal, 8)
                 .padding(.top, 4)
                 .background(theme.bgColor)
-                .gesture(
-                    DragGesture(minimumDistance: 44, coordinateSpace: .local)
-                        .onEnded { value in
-                            // Left/right edge swipe switches between open sessions
-                            let startX = value.startLocation.x
-                            let dx = value.translation.width
-                            let dy = abs(value.translation.height)
-                            guard dy < 40 else { return }
-                            if startX < 36 && dx > 60 {
-                                switchAdjacentSession(delta: -1)
-                            } else if dx < -60 {
-                                switchAdjacentSession(delta: 1)
-                            }
-                        }
-                )
 
                 if let loadingPath = previewLoadingPath {
                     HStack(spacing: 8) {

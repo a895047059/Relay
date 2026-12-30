@@ -412,6 +412,9 @@ class _ActiveConsoleCard extends StatelessWidget {
                                 color: chrome.quiet,
                                 fontSize: 11,
                                 fontFamily: 'monospace',
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
                               ),
                             ),
                           ],

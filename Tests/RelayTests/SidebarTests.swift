@@ -107,4 +107,20 @@ final class SidebarTests:XCTestCase {
             XCTAssertEqual(model.sections.flatMap(\.1).map(\.name),expected)
         }
     }
+
+    @MainActor func testRecordActionUpdatesIdleClockWithoutBroadcastingConsoleObjectWillChange() async {
+        let c=Console(host:Host(id:"idle",name:"Idle",group:"test"),item:RemoteSession(kind:.plain,name:"SSH"),create:false)
+        defer { c.stop() }
+        c.restoreLastAction(Date().addingTimeInterval(-180))
+        let revBefore=c.idleClock.revision
+
+        var consoleBroadcasts=0
+        let cancellable=c.objectWillChange.sink { _ in consoleBroadcasts += 1 }
+        defer { cancellable.cancel() }
+
+        c.recordAction()
+        try? await Task.sleep(for:.milliseconds(50))
+        XCTAssertEqual(consoleBroadcasts,0,"Stale recordAction must update idleClock instead of broadcasting Console.objectWillChange")
+        XCTAssertGreaterThan(c.idleClock.revision,revBefore)
+    }
 }

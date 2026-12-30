@@ -193,6 +193,32 @@ final class RelayCoreTests: XCTestCase {
                 "row=\(row) offset=\(offset)"
             )
         }
+        let thinkingCases = try XCTUnwrap(golden["terminalFilePathThinkingContext"] as? [[String: Any]])
+        XCTAssertFalse(thinkingCases.isEmpty)
+        for item in thinkingCases {
+            let row = try XCTUnwrap(item["row"] as? String)
+            let previousRows = (item["previousRows"] as? [String]) ?? []
+            let isDimOrItalic = (item["isDimOrItalic"] as? Bool) ?? false
+            let expected = try XCTUnwrap(item["expected"] as? Bool)
+            XCTAssertEqual(
+                TerminalFilePath.isThinkingContext(
+                    row: row,
+                    previousRows: previousRows,
+                    isDimOrItalic: isDimOrItalic
+                ),
+                expected,
+                "thinkingContext row=\(row) prev=\(previousRows) dim=\(isDimOrItalic)"
+            )
+        }
+        // Thinking context must suppress both implicit and explicit OSC-8 file links
+        XCTAssertNil(
+            TerminalFilePath.resolve(
+                link: "file:///tmp/Console.swift",
+                explicit: true,
+                row: "  └ Read Sources/Relay/Console.swift",
+                offset: 12
+            )
+        )
     }
 
     func testGoldenPreviewKindAndDetect() throws {

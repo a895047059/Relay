@@ -6,6 +6,7 @@ struct Sidebar:View {
     @State private var query=""
     @FocusState private var searching:Bool
     var body:some View {
+        let _ = query.isEmpty ? 0 : m.sidebarSignals.titleRevision
         let groups=m.openServers(search:query)
         VStack(spacing:0) {
             HStack {
@@ -100,7 +101,9 @@ private struct ServerSection:View {
                             .font(.system(size:12,weight:.semibold))
                             .foregroundStyle(chosen ? chrome.brand:chrome.ink.opacity(0.84))
                         Spacer(minLength:4)
-                        if folded && group.hasUnread(after:0) {ActivityMark(activity:.unread)}
+                        if folded {
+                            GroupUnreadDot(signals:m.sidebarSignals,group:group,after:0)
+                        }
                         Text(String(count))
                             .font(.system(size:10,weight:.medium).monospacedDigit())
                             .foregroundStyle(chrome.quiet.opacity(0.9))
@@ -125,7 +128,9 @@ private struct ServerSection:View {
                             HStack(spacing:5) {
                                 Image(systemName:expanded ? "chevron.up":"chevron.down").font(.system(size:9,weight:.medium))
                                 Text(expanded ? tr("Show Less"):tr("Show {0} more", count-OpenServer.limit))
-                                if !expanded && group.hasUnread(after:OpenServer.limit) {ActivityMark(activity:.unread)}
+                                if !expanded {
+                                    GroupUnreadDot(signals:m.sidebarSignals,group:group,after:OpenServer.limit)
+                                }
                                 Spacer()
                             }.font(.system(size:10)).padding(.leading,6).frame(height:24).contentShape(Rectangle())
                         }.buttonStyle(.plain).foregroundStyle(chrome.quiet.opacity(0.75))
@@ -140,6 +145,34 @@ private struct ServerSection:View {
     }
 }
 
+private struct GroupUnreadDot:View {
+    let signals:SidebarSignals
+    let group:OpenServer
+    let after:Int
+    var body:some View {
+        let _ = signals.unreadRevision
+        if group.hasUnread(after:after) {
+            ActivityMark(activity:.unread)
+        }
+    }
+}
+
+private struct IdleBadge:View {
+    @Environment(\.chrome) private var chrome
+    let console:Console
+    var body:some View {
+        let _ = console.idleClock.revision
+        TimelineView(.periodic(from:.now,by:10)) { tick in
+            Text(SessionIdle.compact(tick.date.timeIntervalSince(console.lastAction), language:LanguageSettings.shared.current))
+                .font(.system(size:10).monospacedDigit())
+                .foregroundStyle(chrome.quiet.opacity(0.74))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .frame(width:30,alignment:.trailing)
+        }
+    }
+}
+
 private struct ActivityMark:View {
     @Environment(\.chrome) private var chrome
     let activity:SessionActivity
@@ -147,9 +180,11 @@ private struct ActivityMark:View {
         switch activity {
         case .running:
             RunningBars().scaleEffect(0.85).foregroundStyle(chrome.jade)
+                .frame(width:14,height:14)
                 .accessibilityLabel(tr("Running")).help(tr("Running"))
         case .unread:
             Image(systemName:"circle.fill").font(.system(size:6.5)).foregroundStyle(Color(nsColor:.systemYellow))
+                .frame(width:14,height:14)
                 .accessibilityLabel(tr("Finished, unread")).help(tr("Finished, unread"))
         case .idle: EmptyView()
         }
@@ -179,18 +214,13 @@ private struct LiveRow:View {
                         Spacer(minLength:2)
                         if c.question && !c.ended {
                             Image(systemName:"questionmark.bubble.fill").font(.system(size:10.5))
-                                .foregroundStyle(chrome.brand).accessibilityLabel(tr("Needs reply")).help(tr("Needs reply"))
+                                .foregroundStyle(chrome.brand).frame(width:14,height:14)
+                                .accessibilityLabel(tr("Needs reply")).help(tr("Needs reply"))
                         } else {
                             ActivityMark(activity:c.activity)
                         }
-                        TimelineView(.periodic(from:.now,by:10)) { tick in
-                            Text(SessionIdle.compact(tick.date.timeIntervalSince(c.lastAction), language:LanguageSettings.shared.current))
-                                .font(.system(size:10).monospacedDigit())
-                                .foregroundStyle(chrome.quiet.opacity(0.74))
-                                .fixedSize()
-                                .frame(minWidth:20,alignment:.trailing)
-                        }.opacity(hover ? 0:1)
-                    }
+                        IdleBadge(console:c).opacity(hover ? 0:1)
+                    }.frame(height:16)
                     if hasSub {
                         HStack(spacing:4) {
                             if let statusText {Text(statusText).layoutPriority(1)}
@@ -218,6 +248,11 @@ private struct LiveRow:View {
                     Capsule().fill(chrome.brand).frame(width:2).padding(.vertical,5).offset(x:-7.5)
                 }
             }
+            .animation(nil,value:hover)
+            .animation(nil,value:active)
+            .animation(nil,value:hasSub)
+            .animation(nil,value:c.displayName)
+            .animation(nil,value:c.question)
             .contextMenu {
                 Button(closeTitle){m.close(c)}
             }

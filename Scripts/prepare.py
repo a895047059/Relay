@@ -29,7 +29,7 @@ if not (sparkle_dir/"Sparkle.xcframework").exists() or not (sparkle_dir/"VERSION
     (sparkle_dir/"VERSION").write_text("2.11.0")
 term=get('https://codeload.github.com/migueldeicaza/SwiftTerm/tar.gz/a3dd7830c17fb03bb81f21d1f4b3bc8781a965ef','term.tgz','aafffef9bef7eff5a037c336e219786ec611dff1f45e18df345f3831fd20c945')
 d=base/'.build/SwiftTerm'
-patch_version='v8-weak-render-loop-wake'
+patch_version='v11-selection-singlecell-xtmodkeys-reset'
 marker=d/'.relay-patch-version'
 if d.exists() and (not marker.exists() or marker.read_text().strip()!=patch_version):
     shutil.rmtree(d)
@@ -406,23 +406,395 @@ patch_width("Mac/MacTerminalView.swift",[
         let caretX = max(0, caret.origin.x - overlayX)"""),
     ("        let anchor = markedTextOverlay != nil ? markedTextFirstLineRect ?? caretFrame : caretFrame",
      "        let anchor = (markedTextOverlay?.isHidden == false) ? markedTextFirstLineRect ?? caretFrame : caretFrame")])
-# Replace the previous click-only helper in already prepared checkouts.
+# Fix selection edge cases: include last column on non-exclusive drag & selectAll,
+# align wide-character start/end boundaries, and trim TUI right-padding spaces
+# on non-wrapped rows while preserving soft-wrapped lines and intentional spaces.
+patch_width("SelectionService.swift",[
+    ("""            } else if start.col > end.col {
+                lowerColumn = end.col
+                upperColumn = start.col
+            } else {""",
+     """            } else if start.col > end.col {
+                lowerColumn = end.col
+                upperColumn = start.col + (!exclusiveEnd && start.col == cols - 1 ? 1 : 0)
+            } else {"""),
+    ("""    public func getSelectedText () -> String {
+        if isBlock {
+            return blockText ()
+        }
+        var (min, max) = if Position.compare(start, end) == .before {
+            (start, end)
+        } else {
+            (end, start)
+        }
+        // A row selection ends in the last column and covers it, so a full
+        // last row is copied whole.
+        if selectionMode == .row {
+            max.col = terminal.cols
+        }
+        let r = terminal.getDisplayText(start: min, end: max)
+        return r
+    }""",
+     """    public func getSelectedText () -> String {
+        if isBlock {
+            return blockText ()
+        }
+        var (min, max) = if Position.compare(start, end) == .before {
+            (start, end)
+        } else {
+            (end, start)
+        }
+        guard min != max else {
+            return ""
+        }
+        let buffer = terminal.displayBuffer
+        if min.row >= 0, min.row < buffer.lines.count {
+            let line = buffer.lines [min.row]
+            if min.col > 0, min.col < line.count,
+               line.packedWidth (at: min.col) == 0, line.packedWidth (at: min.col - 1) == 2 {
+                min.col -= 1
+            }
+        }
+        // A row selection, or a non-exclusive drag ending in the last column
+        // (matching `selectedColumns`), covers the last column whole.
+        if selectionMode == .row || (!exclusiveEnd && max.col == terminal.cols - 1) {
+            max.col = terminal.cols
+        } else if max.row >= 0, max.row < buffer.lines.count {
+            let line = buffer.lines [max.row]
+            if max.col > 0, max.col < line.count,
+               line.packedWidth (at: max.col) == 0, line.packedWidth (at: max.col - 1) == 2 {
+                max.col += 1
+            }
+        }
+        let r = terminal.getDisplayText(start: min, end: max)
+        return r
+    }""")])
+# Track xterm XTMODKEYS (modifyOtherKeys: CSI > 4 ; Ps m) for Shift/Option+Enter
+# under tmux extended-keys and modern TUIs, and trim TUI right-padding spaces
+# on non-wrapped rows during selection extraction.
+patch_width("Terminal.swift",[
+    ("""        keyboardModeNormal = KeyboardModeState()
+        keyboardModeAlt = KeyboardModeState()""",
+     """        keyboardModeNormal = KeyboardModeState()
+        keyboardModeAlt = KeyboardModeState()
+        modifyOtherKeys = 0"""),
+    ("""        case 1:
+            // Configure Modifier Key Reporting Formats
+            // TODO: XTMODKEYS
+            if collect[0] == UInt8(ascii: ">") {
+                break
+            }""",
+     """        case 1:
+            // Configure Modifier Key Reporting Formats (XTMODKEYS)
+            if collect[0] == UInt8(ascii: ">") {
+                if pars.count == 0 || (pars.count == 1 && pars[0] == 0) {
+                    modifyOtherKeys = 0
+                } else if pars[0] == 4 {
+                    let value = pars.count > 1 ? pars[1] : 0
+                    modifyOtherKeys = max(0, min(2, value))
+                }
+            } else if collect[0] == UInt8(ascii: "?"), pars.count >= 1, pars[0] == 4 {
+                sendResponse(cc.CSI, ">4;\\(modifyOtherKeys)m")
+            }"""),
+    ("""        // get the first line
+        var bufferLine = buf.lines [start.row]
+        if bufferLine.hasAnyContent() {
+            let str: String = translateBufferLineToString (buffer: buf, line: start.row, start: start.col, end: start.row < end.row ? -1 : end.col)
+            
+            let fragment = LineFragment (text: str, line: start.row, location: start.col, length: str.count)
+            currentLine.add (fragment: fragment)
+        }
+        
+        // get the middle rows
+        var line = start.row + 1
+        var isWrapped = false
+        while line < end.row {
+            bufferLine = buffer.lines [line]
+            isWrapped = bufferLine.isWrapped
+            
+            str = translateBufferLineToString (buffer: buf, line: line, start: 0, end: -1)
+            
+            if bufferLine.hasAnyContent () {""",
+     """        func trimTrailingPadding(_ text: String, rowIndex: Int, endCol: Int) -> String {
+            let nextWrapped = rowIndex + 1 < buf.lines.count && buf.lines [rowIndex + 1].isWrapped
+            guard !nextWrapped, !text.isEmpty else { return text }
+            let bLine = buf.lines [rowIndex]
+            if endCol != -1 {
+                let checkStart = max(0, min(endCol, bLine.count))
+                for c in checkStart..<bLine.count {
+                    let code = bLine.packedCode(at: c)
+                    if code != 0 && code != 32 {
+                        return text
+                    }
+                }
+            }
+            var trimmed = text
+            while trimmed.last == " " { trimmed.removeLast() }
+            return trimmed
+        }
+
+        // get the first line
+        var bufferLine = buf.lines [start.row]
+        if bufferLine.hasAnyContent() {
+            let firstEnd = start.row < end.row ? -1 : end.col
+            let str: String = trimTrailingPadding(
+                translateBufferLineToString (buffer: buf, line: start.row, start: start.col, end: firstEnd),
+                rowIndex: start.row, endCol: firstEnd)
+            
+            let fragment = LineFragment (text: str, line: start.row, location: start.col, length: str.count)
+            currentLine.add (fragment: fragment)
+        }
+        
+        // get the middle rows
+        var line = start.row + 1
+        var isWrapped = false
+        while line < end.row {
+            bufferLine = buffer.lines [line]
+            isWrapped = bufferLine.isWrapped
+            
+            str = trimTrailingPadding(
+                translateBufferLineToString (buffer: buf, line: line, start: 0, end: -1),
+                rowIndex: line, endCol: -1)
+            
+            if bufferLine.hasAnyContent () {"""),
+    ("""                isWrapped = bufferLine.isWrapped
+                str = translateBufferLineToString (buffer: buf, line: end.row, start: 0, end: end.col)
+                if !isWrapped {""",
+     """                isWrapped = bufferLine.isWrapped
+                str = trimTrailingPadding(
+                    translateBufferLineToString (buffer: buf, line: end.row, start: 0, end: end.col),
+                    rowIndex: end.row, endCol: end.col)
+                if !isWrapped {"""),
+    ("    /// Whether DEC private mode 5522 is stored as set.\n    public private(set) var kittyPasteEventsEnabled: Bool = false",
+     "    /// Whether DEC private mode 5522 is stored as set.\n    public private(set) var kittyPasteEventsEnabled: Bool = false\n\n    /// xterm XTMODKEYS modifyOtherKeys level (0, 1, or 2).\n    public private(set) var modifyOtherKeys: Int = 0")])
+# Keep Shift-bypassed local selection drags local even if Shift is released
+# before mouseUp, handle single-cell drags (including wide CJK chars), and
+# expose modifyOtherKeysMode + enriched relayFileHit (with cell style & context).
+patch_width("Mac/MacTerminalView.swift",[
+    ("        if didSelectionDrag || optionDragIsLocal {",
+     "        if didSelectionDrag || optionDragIsLocal || shiftDragIsLocal {"),
+    ("        guard !didSelectionDrag, !optionDragIsLocal,",
+     "        guard !didSelectionDrag, !optionDragIsLocal, !shiftDragIsLocal,"),
+    ("""    /// Set when an Option press left mouse reporting to select a block. The
+    /// rest of the press, the release too, stays in the view.
+    private var optionDragIsLocal = false
+
+    /// Starts the selection a drag makes: a block when the press held
+    /// Option, else a stream. Callers hold the terminal lock.
+    private func beginDragSelectionLocked(to hit: Position) {
+        terminal.terminalLock.preconditionLocked()
+        let anchor = pointerPressGrid ?? hit
+        if pressSelectsBlock {
+            selection.startBlockSelection(bufferPosition: anchor)
+        } else {
+            selection.setSoftStart(bufferPosition: anchor)
+            selection.startSelection()
+        }
+        selection.dragExtend(bufferPosition: hit)
+    }""",
+     """    /// Set when an Option press left mouse reporting to select a block. The
+    /// rest of the press, the release too, stays in the view.
+    private var optionDragIsLocal = false
+    /// Set when a Shift press bypassed mouse reporting for a local selection.
+    /// Keeps the drag and release local even if Shift is lifted before mouseUp.
+    private var shiftDragIsLocal = false
+
+    /// Extends a character drag selection while keeping a single-cell (or single
+    /// wide-character) drag from collapsing back to an empty range when the pointer
+    /// moves within the starting cell.
+    private func extendDragSelectionLocked(to hit: Position) {
+        terminal.terminalLock.preconditionLocked()
+        if !selection.isBlock, selection.selectionMode == .character {
+            let buffer = terminal.displayBuffer
+            var normalized = hit
+            if normalized.row >= 0, normalized.row < buffer.lines.count {
+                let line = buffer.lines [normalized.row]
+                if normalized.col > 0, normalized.col < line.count,
+                   line.packedWidth (at: normalized.col) == 0, line.packedWidth (at: normalized.col - 1) == 2 {
+                    normalized.col -= 1
+                }
+                if normalized == selection.start {
+                    let w = normalized.col < line.count ? max(1, Int(line.packedWidth (at: normalized.col))) : 1
+                    selection.dragExtend(bufferPosition: Position(col: min(terminal.cols, normalized.col + w), row: normalized.row))
+                    return
+                }
+            }
+        }
+        selection.dragExtend(bufferPosition: hit)
+    }
+
+    /// Starts the selection a drag makes: a block when the press held
+    /// Option, else a stream. Callers hold the terminal lock.
+    private func beginDragSelectionLocked(to hit: Position) {
+        terminal.terminalLock.preconditionLocked()
+        var anchor = pointerPressGrid ?? hit
+        if pressSelectsBlock {
+            selection.startBlockSelection(bufferPosition: anchor)
+            selection.dragExtend(bufferPosition: hit)
+            return
+        }
+        let buffer = terminal.displayBuffer
+        if anchor.row >= 0, anchor.row < buffer.lines.count {
+            let line = buffer.lines [anchor.row]
+            if anchor.col > 0, anchor.col < line.count,
+               line.packedWidth (at: anchor.col) == 0, line.packedWidth (at: anchor.col - 1) == 2 {
+                anchor.col -= 1
+            }
+        }
+        selection.setSoftStart(bufferPosition: anchor)
+        selection.startSelection()
+        extendDragSelectionLocked(to: hit)
+    }"""),
+    ("        return allowMouseReporting && !optionDragIsLocal && !shiftBypassesMouseReportingLocked(for: event)",
+     "        return allowMouseReporting && !optionDragIsLocal && !shiftDragIsLocal && !shiftBypassesMouseReportingLocked(for: event)"),
+    ("""        let hadDragState = didSelectionDrag || optionDragIsLocal || pressSelectsBlock || heldOptionPress != nil
+        guard hadDragState else { return }
+        let wasSelectionDrag = didSelectionDrag || optionDragIsLocal
+        didSelectionDrag = false
+        optionDragIsLocal = false""",
+     """        let hadDragState = didSelectionDrag || optionDragIsLocal || shiftDragIsLocal || pressSelectsBlock || heldOptionPress != nil
+        guard hadDragState else { return }
+        let wasSelectionDrag = didSelectionDrag || optionDragIsLocal || shiftDragIsLocal
+        didSelectionDrag = false
+        optionDragIsLocal = false
+        shiftDragIsLocal = false"""),
+    ("""        let wasSelectionDrag = didSelectionDrag || optionDragIsLocal
+        didSelectionDrag = false
+        previousPressureStage = 0
+        forceClickHandledForCurrentPress = false
+        heldOptionPress = nil
+        optionDragIsLocal = false""",
+     """        let wasSelectionDrag = didSelectionDrag || optionDragIsLocal || shiftDragIsLocal
+        didSelectionDrag = false
+        previousPressureStage = 0
+        forceClickHandledForCurrentPress = false
+        heldOptionPress = nil
+        optionDragIsLocal = false
+        shiftDragIsLocal = false"""),
+    ("""            pointerPressSnapshot.pressWasSemanticEligible = true
+            let hit = pressLocation""",
+     """            if allowMouseReporting && terminal.mouseMode != .off && shiftBypassesMouseReportingLocked(for: event) {
+                shiftDragIsLocal = true
+            }
+            pointerPressSnapshot.pressWasSemanticEligible = true
+            let hit = pressLocation"""),
+    ("""            let pressWasLocal = pointerPressSnapshot.pressWasSemanticEligible || optionDragIsLocal
+            let wasSelectionDrag = didSelectionDrag || optionDragIsLocal
+            ignoredPrimaryPointerPress = false
+            didSelectionDrag = false
+            pointerPressSnapshot.pressWasSemanticEligible = false
+            pointerPressPoint = nil
+            pointerPressGrid = nil
+            pointerPressScreenGrid = nil
+            forceClickHandledForCurrentPress = false
+            heldOptionPress = nil
+            optionDragIsLocal = false""",
+     """            let pressWasLocal = pointerPressSnapshot.pressWasSemanticEligible || optionDragIsLocal || shiftDragIsLocal
+            let wasSelectionDrag = didSelectionDrag || optionDragIsLocal || shiftDragIsLocal
+            ignoredPrimaryPointerPress = false
+            didSelectionDrag = false
+            pointerPressSnapshot.pressWasSemanticEligible = false
+            pointerPressPoint = nil
+            pointerPressGrid = nil
+            pointerPressScreenGrid = nil
+            forceClickHandledForCurrentPress = false
+            heldOptionPress = nil
+            optionDragIsLocal = false
+            shiftDragIsLocal = false"""),
+    ("""        let (hit, startedDrag) = withTerminal { terminal -> (Position, Bool) in
+            let hit = calculateMouseHitLocked(at: releasePoint).grid
+            let leftReporting = releaseHeldOptionPressForDragLocked(to: releasePoint, hit: hit)
+            guard !didSelectionDrag, !forceClickHandledForCurrentPress,
+                  heldOptionPress == nil,
+                  !(reportsMouseLocked(for: event) && terminal.mouseMode != .off),
+                  isSelectionDrag(to: releasePoint, hit: hit,
+                                  yDisp: terminal.displayBuffer.yDisp) else {
+                return (hit, false)
+            }
+            if selection.active && !leftReporting {
+                selection.dragExtend(bufferPosition: hit)
+            } else if pointerPressGrid != nil {
+                beginDragSelectionLocked(to: hit)
+            }
+            return (hit, true)
+        }""",
+     """        let (hit, startedDrag) = withTerminal { terminal -> (Position, Bool) in
+            let hit = calculateMouseHitLocked(at: releasePoint).grid
+            let leftReporting = releaseHeldOptionPressForDragLocked(to: releasePoint, hit: hit)
+            if didSelectionDrag, !forceClickHandledForCurrentPress, selection.active {
+                extendDragSelectionLocked(to: hit)
+                return (hit, false)
+            }
+            guard !didSelectionDrag, !forceClickHandledForCurrentPress,
+                  heldOptionPress == nil,
+                  !(reportsMouseLocked(for: event) && terminal.mouseMode != .off),
+                  isSelectionDrag(to: releasePoint, hit: hit,
+                                  yDisp: terminal.displayBuffer.yDisp) else {
+                return (hit, false)
+            }
+            if selection.active && !leftReporting {
+                extendDragSelectionLocked(to: hit)
+            } else if pointerPressGrid != nil {
+                beginDragSelectionLocked(to: hit)
+            }
+            return (hit, true)
+        }"""),
+    ("""            if selection.active && !leftReporting {
+                selection.dragExtend(bufferPosition: Position(col: hit.col, row: hit.row))
+            } else {
+                beginDragSelectionLocked(to: hit)
+            }""",
+     """            if selection.active && !leftReporting {
+                extendDragSelectionLocked(to: Position(col: hit.col, row: hit.row))
+            } else {
+                beginDragSelectionLocked(to: hit)
+            }""")])
+# Replace the previous helper block cleanly on re-runs (idempotent).
 mac=d/'Sources/SwiftTerm/Mac/MacTerminalView.swift'
 text=mac.read_text()
-start=text.find("    public func relayFileHit(at point: CGPoint) ->")
+start=text.find("    public var modifyOtherKeysMode: Int {")
+if start<0:
+    start=text.find("    public func relayFileHit(at point: CGPoint")
 if start>=0:
     write(mac,(text[:start]+text[text.index("    func calculateMouseHit (with event: NSEvent)",start):]).encode())
 # Use the same display buffer and grid as selection.
-patch_width("Mac/MacTerminalView.swift",[("    func calculateMouseHit (with event: NSEvent)", """    public func relayFileHit(at point: CGPoint, implicit:Bool = true) -> (link:String?, explicit:Bool, row:String, offset:Int)? {
+patch_width("Mac/MacTerminalView.swift",[("    func calculateMouseHit (with event: NSEvent)", """    public var modifyOtherKeysMode: Int {
+        withTerminal { $0.modifyOtherKeys }
+    }
+
+    public func relayFileHit(at point: CGPoint, implicit:Bool = true) -> (link:String?, explicit:Bool, row:String, offset:Int, previousRows:[String], isDimOrItalic:Bool)? {
         withTerminal { t in
             let pos = calculateMouseHitLocked(at:point).grid
             let b = t.displayBuffer
             guard pos.row >= 0, pos.row < b.lines.count, pos.col >= 0, pos.col < b.lines[pos.row].count else {return nil}
             let match = t.linkMatch(at:.buffer(pos), mode:implicit ? .explicitAndImplicit : .explicitOnly)
             var col = pos.col
-            if col > 0 && b.lines[pos.row][col-1].width == 2 {col -= 1}
+            if col > 0 && b.lines[pos.row].packedWidth(at: col - 1) == 2 {col -= 1}
+            let cellAttr = b.lines[pos.row].packedAttribute(at: col)
+            let style = cellAttr.style
+            let isMutedGray: Bool = {
+                switch cellAttr.fg {
+                case .ansi256(let code):
+                    return code == 8 || (240...247).contains(code)
+                case .trueColor(let r, let g, let b):
+                    let lo = min(r, min(g, b))
+                    let hi = max(r, max(g, b))
+                    return hi - lo <= 18 && lo >= 90 && hi <= 170
+                case .defaultColor, .defaultInvertedColor:
+                    return false
+                }
+            }()
+            let isDimOrItalic = style.contains(.dim) || style.contains(.italic) || isMutedGray
+            let startPrev = max(0, pos.row - 24)
+            var previousRows: [String] = []
+            if startPrev < pos.row {
+                previousRows.reserveCapacity(pos.row - startPrev)
+                for r in startPrev..<pos.row {
+                    previousRows.append(t.displayText(buffer:b, line:r, columns:t.cols))
+                }
+            }
             let prefix = t.displayText(buffer:b,line:pos.row,columns:col)
-            return (match?.text, match?.isExplicit ?? false, t.displayText(buffer:b,line:pos.row,columns:t.cols),prefix.utf16.count)
+            return (match?.text, match?.isExplicit ?? false, t.displayText(buffer:b,line:pos.row,columns:t.cols), prefix.utf16.count, previousRows, isDimOrItalic)
         }
     }
 

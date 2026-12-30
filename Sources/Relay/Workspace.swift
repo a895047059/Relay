@@ -1,6 +1,12 @@
 import SwiftUI
 import CoreText
+import Observation
 import os
+
+@MainActor @Observable final class SidebarSignals {
+    var unreadRevision=0
+    var titleRevision=0
+}
 
 enum Sheet: String,Identifiable {
     case add, create, prefs, edit, shortcuts
@@ -24,6 +30,7 @@ enum Sheet: String,Identifiable {
     @Published var allSessions=Set<String>()
     var recovery:SessionRecovery?
     let previewFeed=PreviewFeed()
+    let sidebarSignals=SidebarSignals()
     @Published var revision=0
     @Published private(set) var theme:TerminalTheme
     private(set) var chrome:WorkspaceColors
@@ -240,16 +247,17 @@ enum Sheet: String,Identifiable {
     }
     func select(_ host:Host) {
         let same=selected==host
-        active=nil;selected=host
-        if !same {inventory=nil}
-        problem=""
+        if active != nil {active=nil}
+        if selected != host {selected=host}
+        if !same,inventory != nil {inventory=nil}
+        if !problem.isEmpty {problem=""}
         store.set(host.id,forKey:"lastHost")
         recovery?.save()
         refresh()
     }
     func refresh() {
         guard let h=selected else {return}
-        busy=true
+        if !busy {busy=true}
         if !problem.isEmpty {problem=""}
         let key=UUID();request=key
         Task {
@@ -265,7 +273,7 @@ enum Sheet: String,Identifiable {
                 guard key==request else {return}
                 problem=error.localizedDescription
             }
-            busy=false
+            if busy {busy=false}
         }
     }
     func backfillSessionIdentities(from list:Inventory,for host:Host) {
@@ -299,7 +307,25 @@ enum Sheet: String,Identifiable {
         console.closeRequested={ [weak self, weak console] in
             if let self,let console,active === console {close(console)}
         }
-        console.onChange={ [weak self] in self?.objectWillChange.send() }
+        var lastDisplayName=console.displayName
+        var lastEnded=console.ended
+        var lastUnread=console.activity == .unread
+        console.onChange={ [weak self, weak console] in
+            guard let self,let console else {return}
+            let nameChanged = console.displayName != lastDisplayName
+            let endedChanged = console.ended != lastEnded
+            let unreadChanged = (console.activity == .unread) != lastUnread
+            lastDisplayName=console.displayName
+            lastEnded=console.ended
+            lastUnread=console.activity == .unread
+            if unreadChanged { self.sidebarSignals.unreadRevision &+= 1 }
+            if nameChanged { self.sidebarSignals.titleRevision &+= 1 }
+            // Only notify the full Workspace when views outside fine-grained Console observers
+            // depend on the change: RelayApp's active breadcrumb/window title and ServerPicker.
+            if (nameChanged && self.active === console) || (endedChanged && self.choosingServer) {
+                self.objectWillChange.send()
+            }
+        }
         console.onAction={ [weak self] in self?.recovery?.recordAction() }
         console.onSessionChange={ [weak self,weak console] in
             guard let console else {return}
@@ -316,13 +342,18 @@ enum Sheet: String,Identifiable {
         return console
     }
     func activate(_ c:Console) {
-        if !c.isLocal,selected?.id != c.host.id {inventory=nil;request=UUID();busy=false}
+        if !c.isLocal,selected?.id != c.host.id {
+            if inventory != nil {inventory=nil}
+            request=UUID()
+            if busy {busy=false}
+        }
         c.lastOpened=DispatchTime.now().uptimeNanoseconds
         c.acknowledge()
-        foldedServers.remove(c.host.id)
-        active=c
+        if foldedServers.contains(c.host.id) {foldedServers.remove(c.host.id)}
+        if active !== c {active=c}
         if !c.isLocal {
-            selected=hosts.first{$0.id==c.host.id} ?? c.host
+            let nextSelected=hosts.first{$0.id==c.host.id} ?? c.host
+            if selected != nextSelected {selected=nextSelected}
             store.set(c.host.id,forKey:"lastHost")
         }
         if !c.isLocal,c.ended,c.needsNegotiation,!c.autoNegotiated {

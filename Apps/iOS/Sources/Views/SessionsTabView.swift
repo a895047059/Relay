@@ -271,15 +271,18 @@ private struct SessionCardView: View {
         Button(action: onOpen) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .center, spacing: 8) {
-                    // Status indicator or live running bars
-                    if item.activity == .running && item.state.isLive {
-                        RunningBarsView()
-                            .foregroundStyle(Color.green)
-                    } else {
-                        Circle()
-                            .fill(item.state.badgeColor)
-                            .frame(width: 9, height: 9)
+                    // Fixed-width status indicator slot prevents title jitter when toggling running/idle
+                    ZStack {
+                        if item.activity == .running && item.state.isLive {
+                            RunningBarsView()
+                                .foregroundStyle(Color.green)
+                        } else {
+                            Circle()
+                                .fill(item.state.badgeColor)
+                                .frame(width: 9, height: 9)
+                        }
                     }
+                    .frame(width: 14, height: 14)
 
                     Text(item.session.displayName)
                         .font(.headline)
@@ -373,7 +376,7 @@ private struct SessionCardView: View {
                     Spacer()
 
                     Text(RelaySessionIdle.label(Date().timeIntervalSince(item.lastActivityAt), language: store.language))
-                        .font(.caption2)
+                        .font(.caption2.monospacedDigit())
                         .foregroundStyle(.tertiary)
                 }
             }

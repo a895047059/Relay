@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Relay
 
@@ -18,6 +19,169 @@ final class RemoteFilesTests:XCTestCase {
             XCTAssertNil(TerminalFilePath.parse(bad))
         }
         XCTAssertNil(TerminalFilePath.resolve(("https://example.com",true,"/tmp/f.png",3)))
+    }
+
+    func testThinkingContextFilterPrecisionAndNoFalsePositives() {
+        // 1. Style layer: dim / italic / muted gray always excluded.
+        let normalRow = "Sources/Relay/Console.swift"
+        XCTAssertTrue(TerminalFilePath.isThinkingContext(row: normalRow, previousRows: [], isDimOrItalic: true))
+        XCTAssertNil(TerminalFilePath.resolve((nil, false, normalRow, 5, [], true)))
+
+        // 2. Single-row thinking & tool-trace headers / tree branches.
+        let thinkingRows = [
+            "• Thought for 12s about Sources/Relay/Console.swift",
+            "▸ Thought for 3s",
+            "▾ Thought for 1m 4s",
+            "⠋ Thinking about Sources/Relay/TerminalKeys.swift",
+            "◦ Thinking…",
+            "• 已思考 5 秒",
+            "思考中：检查 Sources/Relay/TerminalPaste.swift",
+            "• Explored Sources/Relay/Console.swift",
+            "• Read Sources/Relay/Console.swift",
+            "• Searched for copy in Sources/Relay/TerminalPaste.swift",
+            "• Edited Sources/Relay/TerminalKeys.swift",
+            "• Ran swift test",
+            "• Used Read",
+            "◦ Used Grep",
+            "⏺ Read(Sources/Relay/Console.swift)",
+            "  └ Read Sources/Relay/Console.swift",
+            "  ├ Search Sources/Relay/TerminalKeys.swift",
+            "  ⎿  Read 120 lines from Sources/Relay/Console.swift"
+        ]
+        for row in thinkingRows {
+            XCTAssertTrue(TerminalFilePath.isThinkingContext(row: row), "Expected thinking row: \(row)")
+        }
+
+        // Vertical-bar continuation ("│ ...") is excluded ONLY inside an active thinking/tool block.
+        XCTAssertTrue(TerminalFilePath.isThinkingContext(
+            row: "  │ Sources/Relay/TerminalPaste.swift",
+            previousRows: ["• Explored", "  └ Read Sources/Relay/Console.swift"]))
+        XCTAssertTrue(TerminalFilePath.isThinkingContext(
+            row: "│ Checking Sources/Relay/TerminalPaste.swift",
+            previousRows: ["• Thought for 5s", "│ First thought line"]))
+
+        // 3. Indented continuation inside an open thinking/exploration block.
+        XCTAssertTrue(TerminalFilePath.isThinkingContext(
+            row: "  Inspecting Sources/Relay/TerminalKeys.swift",
+            previousRows: ["▸ Thought for 8s", "  First checking input routing."]))
+        XCTAssertTrue(TerminalFilePath.isThinkingContext(
+            row: "    Sources/Relay/TerminalPaste.swift",
+            previousRows: ["• Explored", "  └ Read Sources/Relay/Console.swift"]))
+        XCTAssertTrue(TerminalFilePath.isThinkingContext(
+            row: "  Second paragraph: Sources/Relay/Hosts.swift",
+            previousRows: ["▾ Thought for 12s", "  First paragraph.", ""]))
+
+        // 4. Anti-false-positive checks: normal answer prose, bullets, compiler errors, git/ls/tree output.
+        let allowedRows = [
+            "Modified Sources/Relay/Console.swift",
+            "Edited Sources/Relay/Console.swift to fix copy",
+            "Read Sources/Relay/Console.swift for details",
+            "• 本地安装包：~/Downloads/示例文稿_0.6.6_aarch64.dmg，已完成",
+            "- Sources/Relay/Console.swift",
+            "Sources/Relay/Hosts.swift:42:10: error: cannot find 'foo'",
+            "M Sources/Relay/TerminalKeys.swift",
+            "-rw-r--r-- 1 user staff 1234 Sources/Relay/Console.swift",
+            "├── Sources/Relay/Console.swift",
+            "└── Sources/Relay/TerminalPaste.swift",
+            "│   ├── Sources/Relay/Console.swift",
+            "│   └── Sources/Relay/TerminalKeys.swift",
+            "│ Sources/Relay/Console.swift │ modified │",
+            "│ Sources/Relay/Console.swift │",
+            "│ Sources/Relay/StandaloneQuote.swift"
+        ]
+        for row in allowedRows {
+            XCTAssertFalse(TerminalFilePath.isThinkingContext(row: row), "Must NOT filter normal row: \(row)")
+        }
+
+        // Box-drawing table rows & `tree` subdirectory rows must stay clickable even after a thinking block.
+        XCTAssertFalse(TerminalFilePath.isThinkingContext(
+            row: "│ Sources/Relay/Console.swift │ ok │",
+            previousRows: ["• Thought for 5s", "  Checking files", ""]))
+        XCTAssertFalse(TerminalFilePath.isThinkingContext(
+            row: "│   ├── Sources/Relay/Console.swift",
+            previousRows: ["• Thought for 5s", "  Checking files", "", "."]))
+
+        // Normal unindented answer right after a thinking block stays clickable.
+        XCTAssertFalse(TerminalFilePath.isThinkingContext(
+            row: "Modified Sources/Relay/Console.swift",
+            previousRows: ["• Thought for 5s", "  Checking Sources/Relay/Hosts.swift", ""]))
+
+        // Indented list under a normal answer heading after a thinking block stays clickable.
+        XCTAssertFalse(TerminalFilePath.isThinkingContext(
+            row: "  - Sources/Relay/Console.swift",
+            previousRows: ["• Thought for 5s", "  Checking Sources/Relay/Hosts.swift", "", "Changed files:"]))
+
+        // git status indented output stays clickable.
+        XCTAssertFalse(TerminalFilePath.isThinkingContext(
+            row: "\tmodified:   Sources/Relay/Hosts.swift",
+            previousRows: ["$ git status", "Changes not staged for commit:"]))
+    }
+
+    @MainActor func testRelayTerminalSuppressesHoverAndClickInThinkingLayer() throws {
+        let c = Console(host: Host(id: "think", name: "think", group: "test"),
+                        item: RemoteSession(kind: .plain, name: "SSH"), create: false)
+        defer { c.stop() }
+        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 420),
+                           styleMask: [.titled], backing: .buffered, defer: false)
+        let surround = TerminalSurround(frame: NSRect(x: 0, y: 0, width: 720, height: 420))
+        surround.console = c
+        c.surround = surround
+        c.terminal.frame = surround.bounds
+        surround.addSubview(c.terminal)
+        win.contentView = surround
+        // Move lastAction into the past so pointerCursor does not skip due to typing debounce,
+        // and isolate from real host mouse button presses during test execution.
+        c.restoreLastAction(Date().addingTimeInterval(-10))
+        c.terminal.pressedMouseButtonsProvider = { 0 }
+
+        c.terminal.feed(text:
+            "\u{1b}[2mSources/Relay/DimFile.swift\u{1b}[0m\r\n" +
+            "\u{1b}[3mSources/Relay/ItalicFile.swift\u{1b}[0m\r\n" +
+            "\u{1b}[90mSources/Relay/GrayFile.swift\u{1b}[0m\r\n" +
+            "▸ Thought for 4s\r\n" +
+            "  Checking Sources/Relay/ThoughtBody.swift\r\n" +
+            "  └ Read Sources/Relay/TreeFile.swift\r\n" +
+            "\r\n" +
+            "Modified Sources/Relay/NormalAnswer.swift\r\n" +
+            "\u{1b}[2m\u{1b}]8;;file:///tmp/dim-link.swift\u{1b}\\Sources/Relay/DimOsc8.swift\u{1b}]8;;\u{1b}\\\u{1b}[0m")
+
+        let dims = c.terminal.terminalDimensions
+        let optimal = c.terminal.getOptimalFrameSize()
+        let cellW = optimal.width / CGFloat(max(1, dims.cols))
+        let cellH = optimal.height / CGFloat(max(1, dims.rows))
+        func point(col: Int, row: Int) -> NSPoint {
+            NSPoint(x: (CGFloat(col) + 0.5) * cellW,
+                    y: c.terminal.bounds.height - (CGFloat(row) + 0.5) * cellH)
+        }
+
+        // Rows 0, 1, 2 (dim, italic, gray), row 4 (thought body), row 5 (tree line), row 8 (dim OSC 8):
+        // none of them should resolve or show pointing hand.
+        for (row, col) in [(0, 5), (1, 5), (2, 5), (4, 15), (5, 12), (8, 5)] {
+            let pt = point(col: col, row: row)
+            let hit = try XCTUnwrap(c.terminal.relayFileHit(at: pt))
+            XCTAssertNil(TerminalFilePath.resolve(hit), "Row \(row) should be filtered as thinking layer")
+            XCTAssertNotEqual(c.terminal.pointerCursor(at: pt, modifiers: []), NSCursor.pointingHand,
+                              "Row \(row) must not show pointing hand")
+        }
+
+        // Clicking dim OSC 8 link (row 8) must NOT open FileWindow.
+        let dimOscPt = c.terminal.convert(point(col: 5, row: 8), to: nil)
+        let down = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: dimOscPt, modifierFlags: [],
+                                                    timestamp: 1, windowNumber: win.windowNumber, context: nil,
+                                                    eventNumber: 1, clickCount: 1, pressure: 1))
+        let up = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseUp, location: dimOscPt, modifierFlags: [],
+                                                  timestamp: 2, windowNumber: win.windowNumber, context: nil,
+                                                  eventNumber: 2, clickCount: 1, pressure: 0))
+        c.terminal.mouseDown(with: down)
+        c.terminal.mouseUp(with: up)
+        XCTAssertNil(c.files)
+
+        // Row 7 ("Modified Sources/Relay/NormalAnswer.swift") MUST resolve and show pointing hand!
+        let normalPt = point(col: 14, row: 7)
+        let normalHit = try XCTUnwrap(c.terminal.relayFileHit(at: normalPt))
+        XCTAssertFalse(normalHit.isDimOrItalic)
+        XCTAssertEqual(TerminalFilePath.resolve(normalHit), "Sources/Relay/NormalAnswer.swift")
+        XCTAssertEqual(c.terminal.pointerCursor(at: normalPt, modifiers: []), NSCursor.pointingHand)
     }
     func testLocalDestinationIsExclusive() throws {
         let fm=FileManager.default,dir=fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -265,9 +265,10 @@ final class PreviewConnection: @unchecked Sendable {
             next[entry.id]=slot(entry,on:key.host) ?? PreviewSlot(instance:entry.instance)
         }
         if host != key.host || next.count != slots.count || next.contains(where:{slots[$0.key] !== $0.value}) {
+            let hostChanged = host != key.host
             host=key.host
             slots=next
-            if updated != nil {updated=nil}
+            if (hostChanged || next.isEmpty),updated != nil {updated=nil}
         }
         if offline {offline=false}
     }

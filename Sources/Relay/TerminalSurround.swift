@@ -140,10 +140,18 @@ final class TerminalSurround:NSView {
         guard window.firstResponder === c.terminal else {return event}
         c.inputRevision &+= 1
         c.acknowledge()
+        let flags=event.modifierFlags.intersection([.shift,.command,.option,.control])
+        // Always let Cmd+C copy an active terminal selection (including non-QWERTY layouts
+        // or while an IME preedit overlay is visible).
+        if flags == .command,
+           (event.keyCode == 8 || event.charactersIgnoringModifiers?.lowercased() == "c"),
+           c.terminal.selectionActive {
+            if !event.isARepeat { _ = c.perform(.copy) }
+            return nil
+        }
         if c.terminal.hasMarkedText() {return event}
         let selected=c.frameSelected
         if selected {c.frameSelected=false}
-        let flags=event.modifierFlags.intersection([.shift,.command,.option,.control])
         if event.keyCode==53 && (flags == .control || (selected && flags.isEmpty)) {
             if !event.isARepeat {back?()}
             return nil
@@ -156,7 +164,7 @@ final class TerminalSurround:NSView {
         if let action=TerminalKey.match(event.keyCode,flags,composing:false,selected:event.keyCode==8 && c.terminal.selectionActive) {
             if event.isARepeat {
                 switch action {
-                case .bytes,.newline:break
+                case .bytes,.newline,.altNewline:break
                 default:return nil
                 }
             }

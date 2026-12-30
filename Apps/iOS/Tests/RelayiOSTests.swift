@@ -904,4 +904,150 @@ final class RelayiOSTests: XCTestCase {
         XCTAssertEqual(blocked.state, .connected)
         XCTAssertEqual(store.activeSessionID, blocked.id)
     }
+
+    // MARK: - 13. Shift+Enter Newline & Thinking-Context Path Filtering
+
+    @MainActor
+    func testHardwareKeyboardShiftEnterSendsEscCarriageReturnNewline() {
+        XCTAssertEqual(RelayHostTerminalView.shiftEnterBytes, [0x1B, 0x0D])
+        XCTAssertTrue(
+            RelayHostTerminalView.shouldSendShiftEnterNewline(
+                keyCode: .keyboardReturnOrEnter,
+                modifierFlags: [.shift]
+            )
+        )
+        XCTAssertTrue(
+            RelayHostTerminalView.shouldSendShiftEnterNewline(
+                keyCode: .keypadEnter,
+                modifierFlags: [.shift]
+            )
+        )
+        XCTAssertFalse(
+            RelayHostTerminalView.shouldSendShiftEnterNewline(
+                keyCode: .keyboardReturnOrEnter,
+                modifierFlags: []
+            )
+        )
+        XCTAssertFalse(
+            RelayHostTerminalView.shouldSendShiftEnterNewline(
+                keyCode: .keyboardReturnOrEnter,
+                modifierFlags: [.shift, .command]
+            )
+        )
+        XCTAssertFalse(
+            RelayHostTerminalView.shouldSendShiftEnterNewline(
+                keyCode: .keyboardReturnOrEnter,
+                modifierFlags: [.shift, .control]
+            )
+        )
+        // Must pass through during active IME composition (markedTextRange != nil)
+        XCTAssertFalse(
+            RelayHostTerminalView.shouldSendShiftEnterNewline(
+                keyCode: .keyboardReturnOrEnter,
+                modifierFlags: [.shift],
+                hasMarkedText: true
+            )
+        )
+    }
+
+    @MainActor
+    func testScrollbackViewportRowResolutionMapsVisibleRowAndLookbackAccurately() throws {
+        // Simulate 100-line scrollback buffer where lines 0..79 are scrolled off-screen
+        // and lines 80..99 are visible in a 20-row viewport (scrollPosition == 1.0).
+        var lines = (0..<95).map { "log line \($0)" }
+        lines.append("▸ Thought for 6s")                  // line 95
+        lines.append("  Checking Sources/Relay/A.swift")  // line 96
+        lines.append("")                                  // line 97
+        lines.append("Modified Sources/Relay/B.swift")    // line 98
+        lines.append("$ echo done")                       // line 99
+        let bufferText = lines.joined(separator: "\n") + "\n"
+
+        // Tapping visible row 16 (buffer row 80 + 16 = 96) must see the thinking line & its header
+        let thinkingCtx = try XCTUnwrap(
+            RelayHostTerminalView.resolveBufferRowContext(
+                bufferText: bufferText,
+                visibleRows: 20,
+                viewportRow: 16,
+                scrollPosition: 1.0
+            )
+        )
+        XCTAssertEqual(thinkingCtx.rowText, "  Checking Sources/Relay/A.swift")
+        XCTAssertEqual(thinkingCtx.previousRows.last, "▸ Thought for 6s")
+        XCTAssertEqual(thinkingCtx.previousRows.count, 24)
+        XCTAssertNil(
+            TerminalFilePath.resolve(
+                link: nil,
+                explicit: false,
+                row: thinkingCtx.rowText,
+                offset: 14,
+                previousRows: thinkingCtx.previousRows
+            )
+        )
+
+        // Tapping visible row 18 (buffer row 98) must resolve the normal answer path
+        let normalCtx = try XCTUnwrap(
+            RelayHostTerminalView.resolveBufferRowContext(
+                bufferText: bufferText,
+                visibleRows: 20,
+                viewportRow: 18,
+                scrollPosition: 1.0
+            )
+        )
+        XCTAssertEqual(normalCtx.rowText, "Modified Sources/Relay/B.swift")
+        XCTAssertEqual(
+            TerminalFilePath.resolve(
+                link: nil,
+                explicit: false,
+                row: normalCtx.rowText,
+                offset: 14,
+                previousRows: normalCtx.previousRows
+            ),
+            "Sources/Relay/B.swift"
+        )
+
+        // When scrolled to the very top (scrollPosition == 0.0), visible row 0 is line 0
+        let topCtx = try XCTUnwrap(
+            RelayHostTerminalView.resolveBufferRowContext(
+                bufferText: bufferText,
+                visibleRows: 20,
+                viewportRow: 0,
+                scrollPosition: 0.0
+            )
+        )
+        XCTAssertEqual(topCtx.rowText, "log line 0")
+        XCTAssertTrue(topCtx.previousRows.isEmpty)
+    }
+
+    func testThinkingContextSuppressesFilePathResolutionInApp() {
+        XCTAssertTrue(
+            TerminalFilePath.isThinkingContext(row: "• Thought for 12s about Sources/Relay/Console.swift")
+        )
+        XCTAssertNil(
+            TerminalFilePath.resolve(
+                link: nil,
+                explicit: false,
+                row: "  └ Read Sources/Relay/Console.swift",
+                offset: 12
+            )
+        )
+        XCTAssertNil(
+            TerminalFilePath.resolve(
+                link: nil,
+                explicit: false,
+                row: "  Inspecting Sources/Relay/TerminalKeys.swift",
+                offset: 16,
+                previousRows: ["▸ Thought for 8s", "  First checking input routing."]
+            )
+        )
+        XCTAssertEqual(
+            TerminalFilePath.resolve(
+                link: nil,
+                explicit: false,
+                row: "Modified Sources/Relay/Console.swift",
+                offset: 14,
+                previousRows: ["• Thought for 5s", "  Checking Sources/Relay/Hosts.swift", ""]
+            ),
+            "Sources/Relay/Console.swift"
+        )
+    }
 }

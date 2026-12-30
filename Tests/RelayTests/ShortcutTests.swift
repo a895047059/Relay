@@ -6,8 +6,10 @@ final class ShortcutTests:XCTestCase {
     func testEditingAndIME() {
         for code:UInt16 in [36,76] {
             XCTAssertEqual(TerminalKey.match(code,.shift,composing:false),.newline)
-            XCTAssertEqual(TerminalKey.match(code,[.option,.numericPad],composing:false),.newline)
+            XCTAssertEqual(TerminalKey.match(code,[.shift,.capsLock,.numericPad],composing:false),.newline)
+            XCTAssertEqual(TerminalKey.match(code,[.option,.numericPad],composing:false),.altNewline)
             XCTAssertNil(TerminalKey.match(code,.shift,composing:true))
+            XCTAssertNil(TerminalKey.match(code,.option,composing:true))
             XCTAssertNil(TerminalKey.match(code,[],composing:false))
         }
         XCTAssertEqual(TerminalKey.match(123,[.option,.function],composing:false),.bytes("\u{1b}b"))
@@ -187,5 +189,62 @@ final class ShortcutTests:XCTestCase {
         bad.executableURL=URL(fileURLWithPath:"/nonexistent/relay-binary")
         XCTAssertThrowsError(try active.start(bad))
         active.cancel()
+    }
+
+    @MainActor func testShiftAndOptionEnterProtocolPriority() {
+        // 1. Kitty protocol wins over bracketedPasteMode and modifyOtherKeys.
+        XCTAssertEqual(TerminalKey.newlineSequence(option:false,kittyFlags:[.disambiguate],modifyOtherKeys:2),"\u{1b}[13;2u")
+        XCTAssertEqual(TerminalKey.newlineSequence(option:true,kittyFlags:[.disambiguate],modifyOtherKeys:2),"\u{1b}[13;3u")
+        XCTAssertEqual(TerminalKey.newlineSequence(option:false,kittyFlags:[.reportAllKeys],modifyOtherKeys:0),"\u{1b}[13;2u")
+
+        // 2. xterm modifyOtherKeys=2 (tmux extended-keys) when Kitty is off.
+        XCTAssertEqual(TerminalKey.newlineSequence(option:false,kittyFlags:[],modifyOtherKeys:2),"\u{1b}[27;2;13~")
+        XCTAssertEqual(TerminalKey.newlineSequence(option:true,kittyFlags:[],modifyOtherKeys:2),"\u{1b}[27;3;13~")
+
+        // 3. Legacy fallback (zsh, fish, Claude Code / Codex / Gemini CLI behind plain tmux): ESC+CR.
+        XCTAssertEqual(TerminalKey.newlineSequence(option:false,kittyFlags:[],modifyOtherKeys:0),"\u{1b}\r")
+        XCTAssertEqual(TerminalKey.newlineSequence(option:true,kittyFlags:[],modifyOtherKeys:0),"\u{1b}\r")
+        XCTAssertEqual(TerminalKey.newlineSequence(option:false,kittyFlags:[],modifyOtherKeys:1),"\u{1b}\r")
+
+        // 4. Real SwiftTerm state tracking for Kitty + XTMODKEYS (CSI > 4 ; Ps m) + bracketedPasteMode.
+        let c = Console(host: Host(id: "keys", name: "keys", group: "test"),
+                        item: RemoteSession(kind: .plain, name: "SSH"), create: false)
+        defer { c.stop() }
+
+        // Claude Code / Codex / Gemini CLI: enable BOTH bracketed paste (2004) and Kitty disambiguate (>1u).
+        c.terminal.feed(text: "\u{1b}[?2004h\u{1b}[>1u")
+        XCTAssertEqual(c.terminal.terminalInputStateSnapshot()?.bracketedPasteMode, true)
+        XCTAssertTrue(c.terminal.keyboardModes.kittyFlags.contains(.disambiguate))
+        XCTAssertEqual(
+            TerminalKey.newlineSequence(option: false,
+                                        kittyFlags: c.terminal.keyboardModes.kittyFlags,
+                                        modifyOtherKeys: c.terminal.modifyOtherKeysMode),
+            "\u{1b}[13;2u")
+
+        // Pop Kitty and enable tmux extended-keys (CSI > 4 ; 2 m), including across alternate screen.
+        c.terminal.feed(text: "\u{1b}[<1u\u{1b}[>4;2m\u{1b}[?1049h")
+        XCTAssertTrue(c.terminal.keyboardModes.kittyFlags.isEmpty)
+        XCTAssertEqual(c.terminal.modifyOtherKeysMode, 2)
+        XCTAssertEqual(
+            TerminalKey.newlineSequence(option: false,
+                                        kittyFlags: c.terminal.keyboardModes.kittyFlags,
+                                        modifyOtherKeys: c.terminal.modifyOtherKeysMode),
+            "\u{1b}[27;2;13~")
+
+        // Disable modifyOtherKeys (CSI > 4 m) while bracketed paste remains on -> falls back to ESC+CR.
+        c.terminal.feed(text: "\u{1b}[?1049l\u{1b}[>4m")
+        XCTAssertEqual(c.terminal.modifyOtherKeysMode, 0)
+        XCTAssertEqual(
+            TerminalKey.newlineSequence(option: false,
+                                        kittyFlags: c.terminal.keyboardModes.kittyFlags,
+                                        modifyOtherKeys: c.terminal.modifyOtherKeysMode),
+            "\u{1b}\r")
+
+        // Parameterless XTMODKEYS reset (`CSI > m`) must reset modifyOtherKeys to 0,
+        // while 2-parameter `CSI > 0 ; 1 m` (modifyKeyboard) must NOT clobber modifyOtherKeys.
+        c.terminal.feed(text: "\u{1b}[>4;2m\u{1b}[>0;1m")
+        XCTAssertEqual(c.terminal.modifyOtherKeysMode, 2)
+        c.terminal.feed(text: "\u{1b}[>m")
+        XCTAssertEqual(c.terminal.modifyOtherKeysMode, 0)
     }
 }

@@ -586,28 +586,40 @@ class _DesktopSessionRowState extends State<_DesktopSessionRow> {
                             ended: session.ended,
                           ),
                           const SizedBox(width: 5),
-                          if (_hovered)
-                            InkWell(
-                              borderRadius: BorderRadius.circular(4),
-                              onTap: () => c.closeConsole(session),
-                              child: Padding(
-                                padding: const EdgeInsets.all(2),
-                                child: Icon(
-                                  Icons.close_rounded,
-                                  size: 13,
-                                  color: chrome.quiet,
-                                ),
-                              ),
-                            )
-                          else
-                            Text(
-                              idle,
-                              style: TextStyle(
-                                fontSize: 10,
-                                color: chrome.quiet.withValues(alpha: 0.75),
-                                fontFamily: 'monospace',
-                              ),
+                          SizedBox(
+                            width: 30,
+                            child: Align(
+                              alignment: Alignment.centerRight,
+                              child: _hovered
+                                  ? InkWell(
+                                      borderRadius: BorderRadius.circular(4),
+                                      onTap: () => c.closeConsole(session),
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(2),
+                                        child: Icon(
+                                          Icons.close_rounded,
+                                          size: 13,
+                                          color: chrome.quiet,
+                                        ),
+                                      ),
+                                    )
+                                  : Text(
+                                      idle,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.fade,
+                                      softWrap: false,
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        color: chrome.quiet
+                                            .withValues(alpha: 0.75),
+                                        fontFamily: 'monospace',
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                    ),
                             ),
+                          ),
                         ],
                       ),
                       if (statusText != null)
