@@ -101,13 +101,18 @@ Remote probe script (executed over non-interactive SSH):
    - `taskTitle`: only for `R_T` when `fields.count > 6`, parsed via `taskName(fields[6], program: fields[2])`.
 8. `preservingOrder(of: previous)`: keeps existing session cards in their previous relative order, appending newly discovered sessions at the end.
 
-### 2.5 Task Title Extraction (`RemoteSession.taskName`)
-1. Take first 512 Unicode scalars, remove control characters and newlines, trim whitespace.
-2. Known AI coding agents: `["codex", "agy", "antigravity", "claude"]`.
-3. If lowercased value ends with `" | <agent>"`, strip that suffix and trim.
-4. Otherwise require `agents.contains(program.lowercased())` AND value must NOT contain `"@"`, start with `"/"`, or start with `"~/"`.
-5. Reject if empty, equal to any agent name, or equal to `"openai codex"` (case-insensitive).
-6. Return prefix up to 160 characters.
+### 2.5 Task & Live Title Extraction (`RemoteSession.taskName`, `RemoteSession.liveTitle`)
+1. Take first 512 Unicode scalars, remove control characters (`Cc`/`Cf`, including `U+061C` and `U+FEFF`) and newlines, trim whitespace.
+2. Strip leading decorative status/spinner glyphs (`U+2800..U+28FF` Braille spinners, `✦✧◇◆✳✴●◉○⏳▸▶✨`, and variation selectors `U+FE0E`/`U+FE0F`) followed by optional spaces.
+3. Known AI coding agents: `["codex", "openai codex", "agy", "antigravity", "claude", "claude code", "gemini", "gemini cli"]` (program names: `["codex", "agy", "antigravity", "claude", "claude-code", "gemini"]`).
+4. Strip recognized agent suffix (`" | "`, `" — "`, `" – "`, `" - "`, `" · "` + agent) or agent prefix (agent + `": "`, `" : "`, `" — "`, `" – "`, `" - "`, `" · "`), case-insensitively, trimming whitespace and trailing dangling separators (`-`, `—`, `–`, `|`, `·`, `:`).
+5. Reject shell noise: empty string, bare agent names, bare shell/CLI names (`zsh`, `-zsh`, `bash`, `-bash`, `sh`, `-sh`, `fish`, `-fish`, `tcsh`, `csh`, `ksh`, `nu`, `pwsh`, `powershell`, `cmd`, `cmd.exe`, `ssh`, `zmx`, `tmux`, `screen`, `login`, `sudo`, `su`), `<text> <sep> <shellName>` shell titles (e.g. `Relay — zsh`), path-like titles (`~`, `.`, `..`, prefix `~/`, `/`, `~ `, `~—`, `~-`, Windows drive `C:\`/`C:/`), `user@host` / `user@host:path` shell prompts (`^[^\s@]+@[^\s/:]+(?::.*)?$`, while preserving real titles containing `@` like `Fix @MainActor crash`), or single-token hostnames ending in `.local`/`.lan`/`.home`/`.internal`/`.arpa`.
+6. For `taskName(_:program:)` (used for tmux `R_T` / `ScreenPreview`): require either an agent suffix/prefix match OR `program` in the known agent program list.
+7. For `liveTitle(_:program:)` (used for live terminal OSC 0 / OSC 2 title updates, including local terminals and ZMX): accept any cleaned title that passes shell-noise rejection, even when `program` is empty and no `" | agent"` suffix is present.
+8. Return prefix up to 160 Unicode code points / characters (never splitting a surrogate pair).
+
+### 2.6 Auto-Generated Session Names (`RemoteSession.randomName(excluding:)`)
+- Generates a short, human-readable lowercase ASCII session name (`<word>-<digits>`, e.g. `cedar-42`) that passes `validName(_:for: .zmx)` and `validName(_:for: .tmux)` and is not in `excluding`. Falls back to `s-<hex>` if the word-digit space is saturated.
 
 ---
 

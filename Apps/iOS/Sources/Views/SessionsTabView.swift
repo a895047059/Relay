@@ -395,8 +395,48 @@ private struct NewSessionSheet: View {
     @Bindable var store: RelayAppStore
     @Environment(\.dismiss) private var dismiss
     @State private var selectedHostID: String = ""
-    @State private var sessionName: String = "work"
+    @State private var sessionName: String = ""
+    @State private var suggestedName: String = ""
     @State private var kind: RelaySessionKind = .zmx
+
+    private var trimmedName: String {
+        sessionName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var effectiveName: String {
+        trimmedName.isEmpty ? suggestedName : trimmedName
+    }
+
+    private var effectiveHostID: String {
+        selectedHostID.isEmpty ? (store.sortedHosts.first?.id ?? "") : selectedHostID
+    }
+
+    private func existingNames(for hostID: String) -> Set<String> {
+        var used = Set<String>()
+        if let inv = store.inventories[hostID] {
+            for entry in inv.entries { used.insert(entry.name) }
+        }
+        for s in store.sessions where s.hostID == hostID {
+            used.insert(s.session.name)
+        }
+        return used
+    }
+
+    private var isDuplicate: Bool {
+        guard kind != .plain, !effectiveName.isEmpty else { return false }
+        let hostID = effectiveHostID
+        let inInventory = store.inventories[hostID]?.entries.contains(where: { $0.kind == kind && $0.name == effectiveName }) ?? false
+        let inOpen = store.sessions.contains(where: { $0.hostID == hostID && $0.session.kind == kind && $0.session.name == effectiveName })
+        return inInventory || inOpen
+    }
+
+    private func assignRandomName(overwrite: Bool) {
+        let next = RelaySession.randomName(excluding: existingNames(for: effectiveHostID))
+        suggestedName = next
+        if overwrite || trimmedName.isEmpty {
+            sessionName = next
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -417,6 +457,13 @@ private struct NewSessionSheet: View {
                                 Text("\(host.name) (\(host.endpoint))").tag(host.id)
                             }
                         }
+                        .onChange(of: selectedHostID) { _, newHostID in
+                            let used = existingNames(for: newHostID)
+                            if suggestedName.isEmpty || used.contains(suggestedName) {
+                                let wasUsingSuggested = trimmedName.isEmpty || trimmedName == suggestedName
+                                assignRandomName(overwrite: wasUsingSuggested)
+                            }
+                        }
                     }
                     Section("Session") {
                         Picker("Mode", selection: $kind) {
@@ -425,9 +472,24 @@ private struct NewSessionSheet: View {
                             Text("Plain SSH").tag(RelaySessionKind.plain)
                         }
                         if kind != .plain {
-                            TextField("Session name (e.g. dev, api)", text: $sessionName)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
+                            HStack {
+                                TextField(suggestedName.isEmpty ? "Session name" : suggestedName, text: $sessionName)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                Button {
+                                    assignRandomName(overwrite: true)
+                                } label: {
+                                    Image(systemName: "arrow.clockwise")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(store.tr("Refresh"))
+                            }
+                            if isDuplicate {
+                                Text(store.tr("A session with this name already exists. Open it from the list."))
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                            }
                         }
                     }
                 }
@@ -441,17 +503,20 @@ private struct NewSessionSheet: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Connect") {
                         if let host = store.hosts.first(where: { $0.id == selectedHostID }) ?? store.sortedHosts.first {
-                            store.createQuickSession(on: host, name: sessionName, kind: kind)
+                            store.createQuickSession(on: host, name: effectiveName, kind: kind)
                             dismiss()
                         }
                     }
                     .fontWeight(.semibold)
-                    .disabled(store.hosts.isEmpty || (kind != .plain && !RelaySession.validName(sessionName, for: kind)))
+                    .disabled(store.hosts.isEmpty || (kind != .plain && (!RelaySession.validName(effectiveName, for: kind) || isDuplicate)))
                 }
             }
             .onAppear {
                 if selectedHostID.isEmpty {
                     selectedHostID = store.sortedHosts.first?.id ?? ""
+                }
+                if suggestedName.isEmpty {
+                    assignRandomName(overwrite: false)
                 }
             }
         }

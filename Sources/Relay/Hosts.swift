@@ -139,19 +139,147 @@ struct RemoteSession:Identifiable,Hashable {
     var detail:String {
         [displayName == name ? "" : name,program,kind.rawValue].filter{!$0.isEmpty}.joined(separator:" · ")
     }
-    static func taskName(_ title:String,program:String="")->String? {
-        let banned=CharacterSet.controlCharacters.union(.newlines)
-        let scalars=title.unicodeScalars.prefix(512).filter{!banned.contains($0)}
-        var value=String(String.UnicodeScalarView(scalars)).trimmingCharacters(in:.whitespaces)
-        let agents=["codex","agy","antigravity","claude"]
+    private static let agentNames:[String] = [
+        "openai codex","claude code","gemini cli","antigravity",
+        "codex","claude","gemini","agy"
+    ]
+    private static let agentPrograms:Set<String> = [
+        "codex","agy","antigravity","claude","claude-code","gemini"
+    ]
+    private static let shellNames:Set<String> = [
+        "zsh","-zsh","bash","-bash","sh","-sh","fish","-fish",
+        "tcsh","csh","ksh","nu","pwsh","powershell","cmd","cmd.exe",
+        "ssh","zmx","tmux","screen","login","sudo","su"
+    ]
+    private static let leadingDecorators:Set<UnicodeScalar> = Set("✦✧◇◆✳✴●◉○⏳▸▶✨\u{FE0E}\u{FE0F}".unicodeScalars)
+    private static let trailingDanglingSeparators:Set<UnicodeScalar> = Set("-—–|·:".unicodeScalars)
+    private static let suffixSeparators = [" | "," — "," – "," - "," · "]
+    private static let prefixSeparators = [": "," : "," — "," – "," - "," · "]
+    private static let randomWords = [
+        "amber","aspen","birch","cedar","cloud","coral","crest","drift",
+        "ember","fern","flint","frost","glade","grove","haven","hazel",
+        "ivory","jade","larch","maple","mist","moss","north","olive",
+        "opal","pebble","pine","quartz","river","sage","slate","stone"
+    ]
+
+    private static func stripLeadingDecorators(_ text:String)->String {
+        var scalars=text.unicodeScalars[...]
+        while let first=scalars.first {
+            let isBraille=first.value >= 0x2800 && first.value <= 0x28FF
+            if isBraille || leadingDecorators.contains(first) || first == " " || first == "\t" {
+                scalars=scalars.dropFirst()
+            } else {
+                break
+            }
+        }
+        return String(String.UnicodeScalarView(scalars)).trimmingCharacters(in:.whitespaces)
+    }
+
+    private static func stripTrailingDanglingSeparators(_ text:String)->String {
+        var scalars=text.unicodeScalars[...]
+        while let last=scalars.last,trailingDanglingSeparators.contains(last) || last == " " || last == "\t" {
+            scalars=scalars.dropLast()
+        }
+        return String(String.UnicodeScalarView(scalars)).trimmingCharacters(in:.whitespaces)
+    }
+
+    private static func isUserAtHostPrompt(_ value:String)->Bool {
+        value.range(of:#"^[^\s@]+@[^\s/:]+(?::.*)?\z"#,options:.regularExpression) != nil
+    }
+
+    private static func isShellNoise(_ value:String)->Bool {
         let lower=value.lowercased()
-        if let suffix=agents.map({" | "+$0}).first(where:{lower.hasSuffix($0)}) {
-            value=String(value.dropLast(suffix.count)).trimmingCharacters(in:.whitespaces)
-        } else if !agents.contains(program.lowercased()) || value.contains("@") || value.hasPrefix("/") || value.hasPrefix("~/") {
+        if value.isEmpty || value == "~" || value == "." || value == ".." {return true}
+        if value.hasPrefix("~/") || value.hasPrefix("/")
+            || value.hasPrefix("~ ") || value.hasPrefix("~—") || value.hasPrefix("~-") {
+            return true
+        }
+        if value.count >= 3 {
+            let chars=Array(value)
+            if chars[0].isASCII && chars[0].isLetter && chars[1] == ":" && (chars[2] == "\\" || chars[2] == "/") {
+                return true
+            }
+        }
+        if isUserAtHostPrompt(value) {return true}
+        if shellNames.contains(lower) {return true}
+        for sep in suffixSeparators {
+            for sh in shellNames where lower.hasSuffix(sep+sh) {
+                return true
+            }
+        }
+        if !value.contains(where:\.isWhitespace) {
+            for suffix in [".local",".lan",".home",".internal",".arpa"] {
+                if lower.hasSuffix(suffix) {return true}
+            }
+        }
+        return false
+    }
+
+    private static func extractTitle(_ title:String,program:String,allowGenericLive:Bool)->String? {
+        let banned=CharacterSet.controlCharacters.union(.newlines)
+        let scalars=title.unicodeScalars.prefix(512).filter{!banned.contains($0) && $0.value != 0xFEFF && $0.value != 0x061C}
+        var value=stripLeadingDecorators(String(String.UnicodeScalarView(scalars)).trimmingCharacters(in:.whitespaces))
+        var matchedAgent=false
+
+        let lowerSuffix=value.lowercased()
+        outerSuffix: for sep in suffixSeparators {
+            for agent in agentNames {
+                let tail=sep+agent
+                if lowerSuffix.hasSuffix(tail) {
+                    value=stripLeadingDecorators(String(value.dropLast(tail.count)).trimmingCharacters(in:.whitespaces))
+                    matchedAgent=true
+                    break outerSuffix
+                }
+            }
+        }
+        if !matchedAgent {
+            let lowerPrefix=value.lowercased()
+            outerPrefix: for sep in prefixSeparators {
+                for agent in agentNames {
+                    let head=agent+sep
+                    if lowerPrefix.hasPrefix(head) {
+                        value=stripLeadingDecorators(String(value.dropFirst(head.count)).trimmingCharacters(in:.whitespaces))
+                        matchedAgent=true
+                        break outerPrefix
+                    }
+                }
+            }
+        }
+
+        if !matchedAgent && !allowGenericLive {
+            guard agentPrograms.contains(program.lowercased()) else {return nil}
+        }
+        let cleanedForAgentCheck=stripTrailingDanglingSeparators(value).lowercased()
+        guard !isShellNoise(value),!agentNames.contains(value.lowercased()),!agentNames.contains(cleanedForAgentCheck) else {
             return nil
         }
-        guard !value.isEmpty,!agents.contains(value.lowercased()),value.lowercased() != "openai codex" else {return nil}
-        return String(value.prefix(160))
+        return String(value.unicodeScalars.prefix(160))
+    }
+
+    static func taskName(_ title:String,program:String="")->String? {
+        extractTitle(title,program:program,allowGenericLive:false)
+    }
+
+    static func liveTitle(_ title:String,program:String="")->String? {
+        extractTitle(title,program:program,allowGenericLive:true)
+    }
+
+    static func randomName(excluding:Set<String> = [])->String {
+        for _ in 0..<64 {
+            let word=randomWords[Int.random(in:0..<randomWords.count)]
+            let number=Int.random(in:10...99)
+            let candidate="\(word)-\(number)"
+            if !excluding.contains(candidate) && validName(candidate,for:.tmux) {
+                return candidate
+            }
+        }
+        while true {
+            let suffix=String(UUID().uuidString.prefix(8)).lowercased()
+            let candidate="s-\(suffix)"
+            if !excluding.contains(candidate) {
+                return candidate
+            }
+        }
     }
     var id:String { kind.rawValue + ":" + name }
     static func validName(_ name:String) -> Bool {

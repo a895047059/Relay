@@ -48,7 +48,8 @@ import os
     }
     @Published var ended = false
     @Published var title = ""
-    var displayName:String { RemoteSession.taskName(title) ?? item.displayName }
+    var liveTaskTitle:String? { RemoteSession.liveTitle(title,program:item.program) }
+    var displayName:String { liveTaskTitle ?? item.displayName }
     var subtitle:String { displayName == item.name ? title:item.name }
     @Published var question = false
     @Published var connected = false
@@ -233,6 +234,24 @@ import os
     private func syncSessionIdentity() async {
         defer { identityTask=nil }
         guard item.kind != .plain else {return}
+        if let localShell {
+            for delay in [0,1,2,5] {
+                if delay>0 {
+                    do {try await Task.sleep(for:.seconds(delay))} catch {return}
+                }
+                guard !Task.isCancelled,!ended else {return}
+                let sessionName=item.name
+                let live=await Task.detached(priority:.utility) {
+                    localShell.listLiveZmxSessions().first(where:{$0.name==sessionName && $0.hasInstanceID})
+                }.value
+                guard !Task.isCancelled,!ended else {return}
+                if let live {
+                    adoptSessionIdentity(live.instance)
+                    return
+                }
+            }
+            return
+        }
         // The first PTY output can precede registration in the remote list (or interactive auth).
         for delay in [0,1,3,8,20,45] {
             if delay>0 {
@@ -313,7 +332,8 @@ import os
         let allow = ["TERM","COLORTERM","LANG","COLORFGBG","TERM_PROGRAM","HOME","USER","LOGNAME","SSH_AUTH_SOCK","PATH","TMPDIR","SHELL"]
         var filtered=env.filter {allow.contains($0.key)}
         if let localShell {
-            localShell.start(terminal,environment:filtered)
+            localShell.start(terminal,environment:filtered,sessionName:item.kind == .zmx ? item.name:nil)
+            if item.kind == .zmx && item.instance.isEmpty { startIdentitySync() }
             if !background {focus()}
             return
         }
@@ -355,7 +375,7 @@ import os
         terminal.setProcessOutputHandler(nil)
         sampling?.cancel();sampling=nil;pendingFinish?.cancel();pendingFinish=nil
         if started && !ended {
-            if isLocal {LocalShell.hangUp(pid:terminal.process.shellPid)}
+            if isLocal && item.kind == .plain {LocalShell.hangUp(pid:terminal.process.shellPid)}
             terminal.terminate()
         }
         ended=true
@@ -439,6 +459,11 @@ import os
         uploadMeter.finish(success:false)
         if sending {sending=false}
         finishActivity(exited:true);ended=true;connected=false;question=false;onChange?()
+        if let localShell,item.kind == .zmx {
+            let name=item.name
+            let instance=item.instance
+            Task.detached(priority:.utility) { localShell.cleanupEndedZmxSession(name:name,instance:instance) }
+        }
         onSessionChange?()
         if needsNegotiation { onNeedsNegotiation?() }
     }

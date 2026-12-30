@@ -98,7 +98,7 @@ private struct ObservedSessionRow:View {
     var body:some View {
         let opened = !console.ended
         let presented:RemoteSession = {
-            guard opened,let title=RemoteSession.taskName(console.title) else {return entry}
+            guard opened,let title=console.liveTaskTitle else {return entry}
             var view=entry;view.taskTitle=title;return view
         }()
         SessionRow(host:host,entry:entry,presented:presented,opened:opened)
@@ -193,7 +193,7 @@ private struct ConsoleToolbar:View {
             }.buttonStyle(.plain).foregroundStyle(c.frameSelected ? chrome.brand:chrome.quiet)
                 .fixedSize(horizontal:true,vertical:false)
                 .help(tr("Press ⌃ Esc to go back, or click the border and press Esc. Type to continue."))
-            if c.ended || c.waiting && c.item.kind != .plain {
+            if c.ended || (!c.isLocal && c.waiting && c.item.kind != .plain) {
                 Button(c.isLocal ? tr("Reopen"):tr("Reconnect")){m.reconnect(c)}.buttonStyle(.borderedProminent)
                     .lineLimit(1).fixedSize(horizontal:true,vertical:false)
             } else {

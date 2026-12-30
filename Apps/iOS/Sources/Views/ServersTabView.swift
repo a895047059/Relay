@@ -222,11 +222,46 @@ private struct HostSessionsDrawerSheet: View {
     @Bindable var store: RelayAppStore
     let host: IOSHostProfile
     @Environment(\.dismiss) private var dismiss
-    @State private var newSessionName = "dev"
+    @State private var newSessionName = ""
+    @State private var suggestedName = ""
     @State private var newKind: RelaySessionKind = .zmx
 
     private var inventory: RelayInventory? { store.inventories[host.id] }
     private var isProbing: Bool { store.probingHostIDs.contains(host.id) }
+
+    private var trimmedName: String {
+        newSessionName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var effectiveName: String {
+        trimmedName.isEmpty ? suggestedName : trimmedName
+    }
+
+    private func existingNames() -> Set<String> {
+        var used = Set<String>()
+        if let inv = inventory {
+            for entry in inv.entries { used.insert(entry.name) }
+        }
+        for s in store.sessions where s.hostID == host.id {
+            used.insert(s.session.name)
+        }
+        return used
+    }
+
+    private var isDuplicate: Bool {
+        guard newKind != .plain, !effectiveName.isEmpty else { return false }
+        let inInventory = inventory?.entries.contains(where: { $0.kind == newKind && $0.name == effectiveName }) ?? false
+        let inOpen = store.sessions.contains(where: { $0.hostID == host.id && $0.session.kind == newKind && $0.session.name == effectiveName })
+        return inInventory || inOpen
+    }
+
+    private func assignRandomName(overwrite: Bool) {
+        let next = RelaySession.randomName(excluding: existingNames())
+        suggestedName = next
+        if overwrite || trimmedName.isEmpty {
+            newSessionName = next
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -284,20 +319,35 @@ private struct HostSessionsDrawerSheet: View {
                     .pickerStyle(.segmented)
 
                     if newKind != .plain {
-                        TextField("Session name", text: $newSessionName)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+                        HStack {
+                            TextField(suggestedName.isEmpty ? "Session name" : suggestedName, text: $newSessionName)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            Button {
+                                assignRandomName(overwrite: true)
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(store.tr("Refresh"))
+                        }
+                        if isDuplicate {
+                            Text(store.tr("A session with this name already exists. Open it from the list."))
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
                     }
 
                     Button {
-                        store.createQuickSession(on: host, name: newSessionName, kind: newKind)
+                        store.createQuickSession(on: host, name: effectiveName, kind: newKind)
                         dismiss()
                     } label: {
                         Label("Launch Terminal", systemImage: "terminal.fill")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(newKind != .plain && !RelaySession.validName(newSessionName, for: newKind))
+                    .disabled(newKind != .plain && (!RelaySession.validName(effectiveName, for: newKind) || isDuplicate))
                 }
             }
             .navigationTitle(host.name)
@@ -305,6 +355,11 @@ private struct HostSessionsDrawerSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
+                }
+            }
+            .onAppear {
+                if suggestedName.isEmpty {
+                    assignRandomName(overwrite: false)
                 }
             }
         }

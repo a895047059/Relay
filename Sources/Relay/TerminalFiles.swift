@@ -200,7 +200,9 @@ enum TerminalFilePath {
 extension Console {
     func openFiles(_ path:String?=nil) {
         if files == nil {files=FileWindow(host:host,session:item,localOnly:isLocal)}
-        let cwd=localShell?.directory(pid:terminal.process.shellPid).path ?? reportedDirectory
+        let cwd=localShell?.workingDirectory(pid:terminal.process.shellPid,
+                                             sessionName:item.kind == .zmx ? item.name:nil,
+                                             reportedDirectory:reportedDirectory).path ?? reportedDirectory
         files?.show(path,session:item,cwd:cwd)
     }
 }

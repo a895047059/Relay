@@ -10,11 +10,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/a895047059/Relay/releases/download/v1.8.9/Relay-1.8.9-arm64.dmg"><img src="../Brand/Download-ru.png" height="46" alt="Скачать для Mac (DMG)"></a>
+  <a href="https://github.com/a895047059/Relay/releases/download/v1.8.10/Relay-1.8.10-arm64.dmg"><img src="../Brand/Download-ru.png" height="46" alt="Скачать для Mac (DMG)"></a>
 </p>
 
 <p align="center">
-  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.8.9">v1.8.9</a> · <a href="https://relay.resourse.cn/update/Relay-1.8.9-arm64.dmg">Зеркало загрузки</a> · <a href="../../LICENSE">MIT</a>
+  macOS 14+ · Apple Silicon · <a href="https://github.com/a895047059/Relay/releases/tag/v1.8.10">v1.8.10</a> · <a href="https://relay.resourse.cn/update/Relay-1.8.10-arm64.dmg">Зеркало загрузки</a> · <a href="../../LICENSE">MIT</a>
 </p>
 
 https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
@@ -25,7 +25,7 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 
 ## Установка Relay
 
-**[Скачать для Mac · DMG](https://github.com/a895047059/Relay/releases/download/v1.8.9/Relay-1.8.9-arm64.dmg)** · [Зеркало загрузки](https://relay.resourse.cn/update/Relay-1.8.9-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.8.9/Relay-1.8.9-arm64.dmg.sha256)
+**[Скачать для Mac · DMG](https://github.com/a895047059/Relay/releases/download/v1.8.10/Relay-1.8.10-arm64.dmg)** · [Зеркало загрузки](https://relay.resourse.cn/update/Relay-1.8.10-arm64.dmg) · [SHA-256](https://github.com/a895047059/Relay/releases/download/v1.8.10/Relay-1.8.10-arm64.dmg.sha256)
 
 Откройте образ диска и перетащите **Relay** в папку «Программы». По умолчанию интерфейс на английском. Нажмите **⌘,** и выберите один из десяти языков в меню **Language**. Терминалы останутся подключёнными. Язык видео — упрощённый китайский.
 
@@ -35,11 +35,11 @@ https://github.com/user-attachments/assets/cfd2cdfa-1eba-4d87-a5ff-4f3d51419a73
 <summary>Сверить контрольную сумму SHA-256</summary>
 
 ```sh
-shasum -a 256 ~/Downloads/Relay-1.8.9-arm64.dmg
+shasum -a 256 ~/Downloads/Relay-1.8.10-arm64.dmg
 ```
 
 ```text
-800fb5d3fb3d4672c85ed4daebb3425e59d4a97bbcc10aa222482cc70bf16787
+918441eb76ca07debedef5b301a1d6f3e3e43122de8728638d88896076f08350
 ```
 
 </details>

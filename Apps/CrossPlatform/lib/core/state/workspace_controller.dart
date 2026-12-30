@@ -146,7 +146,7 @@ class ConsoleSession extends ChangeNotifier {
 
   String get displayName {
     if (isLocal) {
-      return localShellKind?.label ?? session.name;
+      return session.taskTitle ?? session.name;
     }
     return session.displayName;
   }
@@ -516,6 +516,58 @@ class WorkspaceController extends ChangeNotifier {
       }
       unawaited(_connectConsole(console, create: false, resumeStrict: true));
     }
+    _restoreLocalTabs();
+  }
+
+  static const String _localTabsStorageKey = 'openLocalSessions.v1';
+
+  Future<void> _saveLocalTabs() async {
+    final prefs = _prefs;
+    if (prefs == null) return;
+    final items = consoles
+        .where((c) => c.isLocal && !c.ended)
+        .map(
+          (c) => {
+            'name': c.session.name,
+            'shell': c.localShellKind?.name ?? LocalShellKind.posix.name,
+            'active': activeConsole?.id == c.id,
+          },
+        )
+        .toList();
+    await prefs.setString(_localTabsStorageKey, jsonEncode(items));
+  }
+
+  void _restoreLocalTabs() {
+    if (!LocalPtyService.isSupported) return;
+    final raw = _prefs?.getString(_localTabsStorageKey);
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return;
+      for (final entry in decoded) {
+        if (entry is! Map) continue;
+        final shellName = entry['shell'] as String?;
+        final kind = LocalShellKind.values.firstWhere(
+          (k) => k.name == shellName,
+          orElse: () => Platform.isWindows
+              ? LocalShellKind.powershell
+              : LocalShellKind.posix,
+        );
+        final savedName = entry['name'] as String?;
+        final makeActive = entry['active'] == true && activeConsole == null;
+        openLocalTerminal(
+          preferred: kind,
+          explicitName: (savedName != null && savedName.trim().isNotEmpty)
+              ? savedName.trim()
+              : null,
+          activate: makeActive,
+          persist: false,
+        );
+      }
+      unawaited(_saveLocalTabs());
+    } catch (_) {
+      // Ignore malformed local snapshot.
+    }
   }
 
   RecoverableTabState _toRecoverableState(ConsoleSession c) {
@@ -713,14 +765,23 @@ class WorkspaceController extends ChangeNotifier {
     return groups;
   }
 
-  ConsoleSession? openLocalTerminal({LocalShellKind? preferred}) {
+  ConsoleSession? openLocalTerminal({
+    LocalShellKind? preferred,
+    String? explicitName,
+    bool activate = true,
+    bool persist = true,
+  }) {
     if (!LocalPtyService.isSupported) return null;
     final kind = preferred ??
         (Platform.isWindows ? LocalShellKind.powershell : LocalShellKind.posix);
-    final idx = consoles.where((c) => c.isLocal).length + 1;
+    final usedNames = consoles.where((c) => c.isLocal).map((c) => c.session.name).toSet();
+    var idx = 1;
+    while (usedNames.contains('${kind.label} $idx')) {
+      idx++;
+    }
     final session = RemoteSession(
       kind: SessionKind.plain,
-      name: '${kind.label} $idx',
+      name: explicitName ?? '${kind.label} $idx',
     );
     final console = ConsoleSession(
       id: 'local-${++_openCounter}',
@@ -730,9 +791,24 @@ class WorkspaceController extends ChangeNotifier {
       localShellKind: kind,
       lastOpened: ++_openCounter,
     );
+    console.terminal.onTitleChange = (title) {
+      final live = RemoteSession.liveTitle(title, program: console.session.program);
+      if (console.session.taskTitle != live) {
+        console.session = live != null
+            ? console.session.copyWith(taskTitle: live)
+            : console.session.copyWith(clearTaskTitle: true);
+        console.notifyListeners();
+        notifyListeners();
+      }
+    };
     consoles.add(console);
-    activeConsole = console;
+    if (activate) {
+      activeConsole = console;
+    }
     notifyListeners();
+    if (persist) {
+      unawaited(_saveLocalTabs());
+    }
 
     try {
       final pty = LocalPtyService.start(
@@ -765,11 +841,13 @@ class WorkspaceController extends ChangeNotifier {
         );
         console.notifyListeners();
         notifyListeners();
+        unawaited(_saveLocalTabs());
       }));
     } catch (e) {
       console.ended = true;
       console.info = e.toString();
       console.notifyListeners();
+      unawaited(_saveLocalTabs());
     }
     return console;
   }
@@ -894,10 +972,12 @@ class WorkspaceController extends ChangeNotifier {
             tr('The original session ended or was replaced. Check the server.');
         console.notifyListeners();
         notifyListeners();
-      } else if (title.trim().isNotEmpty) {
-        final task = RemoteSession.taskName(title, program: console.session.program);
-        if (task != null) {
-          console.session = console.session.copyWith(taskTitle: task);
+      } else {
+        final live = RemoteSession.liveTitle(title, program: console.session.program);
+        if (console.session.taskTitle != live) {
+          console.session = live != null
+              ? console.session.copyWith(taskTitle: live)
+              : console.session.copyWith(clearTaskTitle: true);
           console.notifyListeners();
           notifyListeners();
         }
@@ -1057,6 +1137,7 @@ class WorkspaceController extends ChangeNotifier {
     reconnectOnEnter(console);
     notifyListeners();
     unawaited(_recovery?.save());
+    unawaited(_saveLocalTabs());
   }
 
   void activateConsoleByIndex(int index) {
@@ -1067,6 +1148,7 @@ class WorkspaceController extends ChangeNotifier {
   void showOverview() {
     activeConsole = null;
     notifyListeners();
+    unawaited(_saveLocalTabs());
   }
 
   void closeConsole(ConsoleSession console) {
@@ -1077,6 +1159,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     notifyListeners();
     unawaited(_recovery?.save());
+    unawaited(_saveLocalTabs());
   }
 
   Future<String?> terminateRemoteSession(

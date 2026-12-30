@@ -74,6 +74,11 @@ struct TerminalWorkspaceScreen: View {
                     onTitleUpdate: { title in
                         if RelayRecoveryRules.matchesMismatchNonce(title, expected: session.mismatchNonce) {
                             session.mismatchSeen = true
+                            return
+                        }
+                        let live = RelaySession.liveTitle(title, program: session.session.program)
+                        if session.session.taskTitle != live {
+                            session.session.taskTitle = live
                         }
                     },
                     onDirectoryUpdate: { dir in

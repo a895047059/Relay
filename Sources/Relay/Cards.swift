@@ -82,7 +82,7 @@ private struct ObservedSessionCard:View {
     var body:some View {
         let opened = !console.ended
         let presented:RemoteSession = {
-            guard opened,let title=RemoteSession.taskName(console.title) else {return base}
+            guard opened,let title=console.liveTaskTitle else {return base}
             var view=base;view.taskTitle=title;return view
         }()
         SessionCard(base:presented,slot:slot,theme:theme,opened:opened,hidden:hidden,offline:offline,action:action)

@@ -108,7 +108,7 @@ void main() {
     }
   });
 
-  test('golden: taskName', () {
+  test('golden: taskName and liveTitle', () {
     for (final item in (golden['taskName'] as List).cast<Map<String, dynamic>>()) {
       expect(
         RemoteSession.taskName(
@@ -119,6 +119,28 @@ void main() {
         reason: 'taskName(${item['title']}, ${item['program']})',
       );
     }
+    for (final item in (golden['liveTitle'] as List).cast<Map<String, dynamic>>()) {
+      expect(
+        RemoteSession.liveTitle(
+          item['title'] as String,
+          program: item['program'] as String,
+        ),
+        equals(item['expected']),
+        reason: 'liveTitle(${item['title']}, ${item['program']})',
+      );
+    }
+    final existing = {'amber-10', 'cedar-42'};
+    final generated = RemoteSession.randomName(excluding: existing);
+    expect(existing.contains(generated), isFalse);
+    expect(RemoteSession.validNameFor(generated, SessionKind.zmx), isTrue);
+    expect(RemoteSession.validNameFor(generated, SessionKind.tmux), isTrue);
+
+    // 160-rune truncation must not split non-BMP emoji surrogate pairs, and ALM/BOM must be stripped.
+    final emojiTitle = List.filled(180, '🚀').join();
+    final truncated = RemoteSession.liveTitle(emojiTitle);
+    expect(truncated, isNotNull);
+    expect(truncated!.runes.length, equals(160));
+    expect(RemoteSession.liveTitle('\uFEFF\u061C修复标题'), equals('修复标题'));
   });
 
   test('golden: inventoryParse', () {

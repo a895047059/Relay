@@ -6,6 +6,7 @@ struct CreateForm:View {
     @EnvironmentObject var m:Workspace
     @Environment(\.dismiss) var dismiss
     @State var name=""
+    @State var suggestedName=""
     @State var kind:Kind = .zmx
     @State var codex=false
     @State var pending=false
@@ -13,8 +14,17 @@ struct CreateForm:View {
     @State var consent=false
     @FocusState var focus:Bool
     var clean:String {name.trimmingCharacters(in:.whitespacesAndNewlines)}
-    var duplicate:Bool {m.inventory?.entries.contains(where:{$0.kind==kind && $0.name==clean}) ?? false}
+    var effectiveName:String {Self.resolvedName(raw:name,fallback:suggestedName)}
+    var duplicate:Bool {
+        let target=effectiveName
+        return !target.isEmpty && (m.inventory?.entries.contains(where:{$0.kind==kind && $0.name==target}) ?? false)
+    }
     var needsInstall:Bool {kind == .zmx && m.inventory?.zmx != true}
+    var canSubmit:Bool {RemoteSession.validName(effectiveName,for:kind) && !duplicate && m.inventory != nil}
+    static func resolvedName(raw:String,fallback:String)->String {
+        let trimmed=raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        return trimmed.isEmpty ? fallback : trimmed
+    }
     static func isValidName(_ raw:String,kind:Kind)->Bool {
         RemoteSession.validName(raw.trimmingCharacters(in:.whitespacesAndNewlines),for:kind)
     }
@@ -26,11 +36,34 @@ struct CreateForm:View {
         }
         return tr("Use 1–64 bytes of letters, numbers, underscores or hyphens. Start with a letter or number.")
     }
+    private func existingNames()->Set<String> {
+        var used=Set(m.inventory?.entries.map(\.name) ?? [])
+        if let host=m.selected {
+            for c in m.consoles where !c.isLocal && c.host.sameDestination(as:host) {
+                used.insert(c.item.name)
+            }
+        }
+        return used
+    }
+    private func assignRandomName(overwrite:Bool) {
+        let next=RemoteSession.randomName(excluding:existingNames())
+        suggestedName=next
+        if overwrite || clean.isEmpty { name=next }
+    }
     var body:some View {
         VStack(alignment:.leading,spacing:17) {
             Text(tr("New Persistent Session")).font(.title2.weight(.semibold))
             Text(m.selected?.name ?? "").foregroundStyle(chrome.quiet)
-            TextField(tr("Session name"),text:$name).textFieldStyle(.roundedBorder).focused($focus)
+            HStack(spacing:8) {
+                TextField(tr("Session name"),text:$name,prompt:Text(verbatim:suggestedName.isEmpty ? tr("Session name"):suggestedName))
+                    .textFieldStyle(.roundedBorder).focused($focus)
+                Button { assignRandomName(overwrite:true) } label: {
+                    Image(systemName:"arrow.clockwise")
+                        .font(.system(size:12,weight:.medium))
+                        .frame(width:24,height:24)
+                }.buttonStyle(.borderless).foregroundStyle(chrome.quiet)
+                    .accessibilityLabel(tr("Refresh")).help(tr("Refresh"))
+            }
             if duplicate { Text(tr("A session with this name already exists. Open it from the list.")).foregroundStyle(.red) }
             else if let error=Self.nameError(for:name,kind:kind) { Text(error).font(.caption).foregroundStyle(.secondary) }
             if m.inventory?.tmux == true {
@@ -56,13 +89,17 @@ struct CreateForm:View {
                 Spacer()
                 Button(tr("Cancel")){dismiss()}.keyboardShortcut(.cancelAction)
                 Button(needsInstall ? tr("Install and Create"):tr("Create and Open")){submit()}
-                    .keyboardShortcut(.defaultAction).disabled(!RemoteSession.validName(clean,for:kind) || duplicate || m.inventory==nil)
+                    .keyboardShortcut(.defaultAction).disabled(!canSubmit)
             }
         }.padding(26).frame(width:435).disabled(pending).interactiveDismissDisabled(pending)
-        .onAppear {focus=true}
+        .onAppear {
+            if suggestedName.isEmpty { assignRandomName(overwrite:false) }
+            focus=true
+        }
     }
     private func submit() {
-        guard let host=m.selected, let inventory=m.inventory,RemoteSession.validName(clean,for:kind),!duplicate else {return}
+        let targetName=effectiveName
+        guard let host=m.selected, let inventory=m.inventory,RemoteSession.validName(targetName,for:kind),!duplicate else {return}
         pending=true
         Task {
             do {
@@ -70,7 +107,7 @@ struct CreateForm:View {
                     try await SSH.setup(host,platform:inventory.platform)
                     m.inventory?.zmx=true
                 }
-                m.pendingCreation=(host,RemoteSession(kind:kind,name:clean),codex)
+                m.pendingCreation=(host,RemoteSession(kind:kind,name:targetName),codex)
                 dismiss()
             } catch { pending=false;message=error.localizedDescription }
         }

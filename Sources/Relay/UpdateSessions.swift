@@ -55,7 +55,14 @@ struct UpdateSessions:Codable {
             let fields=[h.id,h.address,h.user,h.port,h.custom ? "custom":"imported"]
             return Data(SHA256.hash(data:Data(fields.joined(separator:"\0").utf8)))
         }
+        var isLocal:Bool { hostID == LocalShell.group.id }
         func resolve(in hosts:[Host])->(Host,RemoteSession)? {
+            if isLocal {
+                guard kind == .zmx,RemoteSession.validName(name,for:.zmx),
+                      destination==Self.fingerprint(LocalShell.group) else {return nil}
+                let entry=RemoteSession(kind:.zmx,name:name,legacySymbols:legacySymbols,instance:instance)
+                return (LocalShell.group,entry)
+            }
             guard kind != .plain,RemoteSession.validName(name),
                   let h=hosts.first(where:{$0.id==hostID}),destination==Self.fingerprint(h) else {return nil}
             let entry=RemoteSession(kind:kind,name:name,legacySymbols:legacySymbols,instance:instance)
@@ -87,6 +94,10 @@ struct UpdateSessions:Codable {
     @MainActor static func save(_ model:Workspace,build:Int=build,store:UserDefaults = .standard) {
         guard build>0 else {return}
         let tabs=model.consoles.compactMap { c -> Tab? in
+            if c.isLocal {
+                guard c.item.kind == .zmx,!c.ended else {return nil}
+                return Tab.capture(c,active:model.active===c)
+            }
             guard c.started,!c.ended,c.item.kind != .plain,c.item.hasInstanceID else {return nil}
             return Tab.capture(c,active:model.active===c)
         }
@@ -124,7 +135,15 @@ extension Workspace {
         for (index,tab) in tabs.enumerated() {
             guard let (host,entry)=tab.resolve(in:hosts),
                   !consoles.contains(where:{$0.host.id==host.id && $0.item.id==entry.id}) else {continue}
-            let c=makeConsole(host,entry,create:false,codex:false,resuming:true)
+            let localShell:LocalShell?
+            if tab.isLocal {
+                let shell=localShellProvider()
+                guard shell.supportsPersistence else {continue}
+                localShell=shell
+            } else {
+                localShell=nil
+            }
+            let c=makeConsole(host,entry,create:false,codex:false,resuming:true,localShell:localShell)
             c.lastOpened=positions[index] ?? 0
             c.resizeFont(fontSize)
             if (150...16384).contains(tab.size.width),(72...16384).contains(tab.size.height) {
@@ -134,8 +153,10 @@ extension Workspace {
             consoles.append(c)
             if tab.active && active==nil {
                 active=c
-                selected=host
-                store.set(host.id,forKey:"lastHost")
+                if !tab.isLocal {
+                    selected=host
+                    store.set(host.id,forKey:"lastHost")
+                }
             }
         }
         // The foreground view starts its PTY once it knows the window geometry.

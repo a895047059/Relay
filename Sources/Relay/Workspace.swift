@@ -29,6 +29,7 @@ enum Sheet: String,Identifiable {
     @Published var foldedServers=Set<String>()
     @Published var allSessions=Set<String>()
     var recovery:SessionRecovery?
+    var localShellProvider:()->LocalShell = { LocalShell() }
     let previewFeed=PreviewFeed()
     let sidebarSignals=SidebarSignals()
     @Published var revision=0
@@ -233,21 +234,23 @@ enum Sheet: String,Identifiable {
     }
     func presented(_ entry:RemoteSession,on host:Host)->RemoteSession {
         guard let open=consoles.first(where:{$0.host.sameDestination(as:host) && $0.item.id==entry.id && !$0.ended}),
-              let title=RemoteSession.taskName(open.title) else {return entry}
+              let title=open.liveTaskTitle else {return entry}
         var view=entry
         view.taskTitle=title
         return view
     }
     func back() {
+        let window=active?.terminal.window
         if active?.isLocal==true {
             if let other=consoles.filter({!$0.isLocal}).max(by:{$0.lastOpened<$1.lastOpened}) {activate(other)}
-            else {active=nil;sidebar=true;recovery?.save()}
+            else {active=nil;sidebar=true;window?.title="Relay";recovery?.save()}
         } else if let selected {select(selected)}
-        else {active=nil;sidebar=true;recovery?.save()}
+        else {active=nil;sidebar=true;window?.title="Relay";recovery?.save()}
     }
     func select(_ host:Host) {
         let same=selected==host
-        if active != nil {active=nil}
+        let window=active?.terminal.window
+        if active != nil {active=nil;window?.title="Relay"}
         if selected != host {selected=host}
         if !same,inventory != nil {inventory=nil}
         if !problem.isEmpty {problem=""}
@@ -322,6 +325,9 @@ enum Sheet: String,Identifiable {
             if nameChanged { self.sidebarSignals.titleRevision &+= 1 }
             // Only notify the full Workspace when views outside fine-grained Console observers
             // depend on the change: RelayApp's active breadcrumb/window title and ServerPicker.
+            if nameChanged && self.active === console {
+                console.terminal.window?.title = console.displayName
+            }
             if (nameChanged && self.active === console) || (endedChanged && self.choosingServer) {
                 self.objectWillChange.send()
             }
@@ -367,21 +373,30 @@ enum Sheet: String,Identifiable {
             }
         }
         recovery?.save()
-        DispatchQueue.main.async { [weak self] in if self?.active === c {c.focus()} }
+        DispatchQueue.main.async { [weak self] in
+            guard let self,self.active === c else {return}
+            c.terminal.window?.title = c.displayName
+            c.focus()
+        }
     }
     func direct() {
         guard let h=selected else {return}
         open(h,RemoteSession(kind:.plain,name:"SSH"))
     }
     func close(_ c:Console,force:Bool=false) {
-        if c.item.kind == .plain && !c.ended && !force { closing=c;return }
+        if (c.isLocal || c.item.kind == .plain) && !c.ended && !force { closing=c;return }
+        let killLocalZmx:(LocalShell,String)? = (c.isLocal && c.item.kind == .zmx) ? c.localShell.map { ($0,c.item.name) } : nil
         consoles.removeAll{$0.id==c.id}
         c.stop()
+        if let (shell,name)=killLocalZmx {
+            Task.detached(priority:.utility) { shell.killZmxSession(name:name) }
+        }
         if active===c {
+            let window=c.terminal.window
             if let next=consoles.max(by:{$0.lastOpened < $1.lastOpened}) {activate(next)}
-            else if c.isLocal {active=nil;sidebar=true}
-            else if let h=selected {select(h)}
-            else {active=nil;sidebar=true}
+            else if c.isLocal {active=nil;sidebar=true;window?.title="Relay"}
+            else if let h=selected {select(h);window?.title="Relay"}
+            else {active=nil;sidebar=true;window?.title="Relay"}
         }
         recovery?.save()
     }

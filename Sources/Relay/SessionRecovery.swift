@@ -73,11 +73,14 @@ extension Workspace {
             } else {
                 // Keep imported hosts whose SSH config wasn't mounted at launch.
                 unavailable=snapshot.tabs.filter { tab in
-                    !model.hosts.contains(where:{$0.id==tab.hostID})
+                    !tab.isLocal && !model.hosts.contains(where:{$0.id==tab.hostID})
                 }
                 model.resumeAfterUpdate(snapshot.tabs)
+                model.recoverOrphanLocalSessions()
                 save()
             }
+        } else {
+            model.recoverOrphanLocalSessions()
         }
         monitoring=true
         wake=NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.didWakeNotification,
@@ -110,6 +113,10 @@ extension Workspace {
         let knownHostIDs=Set(model.hosts.map(\.id))
         unavailable.removeAll { knownHostIDs.contains($0.hostID) }
         let tabs=model.consoles.compactMap { c -> UpdateSessions.Tab? in
+            if c.isLocal {
+                guard c.item.kind == .zmx,!c.ended else {return nil}
+                return .capture(c,active:c===model.active)
+            }
             guard c.item.hasInstanceID,!c.ended || c.disconnected || c.needsNegotiation,
                   model.hosts.contains(where:{$0.sameDestination(as:c.host) && $0.custom==c.host.custom})
                   else {return nil}

@@ -69,13 +69,26 @@ final class RelayCoreTests: XCTestCase {
     }
 
     func testGoldenTaskName() throws {
-        let cases = try XCTUnwrap(try loadGolden()["taskName"] as? [[String: Any]])
+        let golden = try loadGolden()
+        let cases = try XCTUnwrap(golden["taskName"] as? [[String: Any]])
         for item in cases {
             let title = try XCTUnwrap(item["title"] as? String)
             let program = try XCTUnwrap(item["program"] as? String)
             let expected = item["expected"] as? String
             XCTAssertEqual(RelaySession.taskName(title, program: program), expected, "title=\(title)")
         }
+        let liveCases = try XCTUnwrap(golden["liveTitle"] as? [[String: Any]])
+        for item in liveCases {
+            let title = try XCTUnwrap(item["title"] as? String)
+            let program = try XCTUnwrap(item["program"] as? String)
+            let expected = item["expected"] as? String
+            XCTAssertEqual(RelaySession.liveTitle(title, program: program), expected, "liveTitle=\(title)")
+        }
+        let existing: Set<String> = ["amber-10", "cedar-42"]
+        let generated = RelaySession.randomName(excluding: existing)
+        XCTAssertFalse(existing.contains(generated))
+        XCTAssertTrue(RelaySession.validName(generated, for: .zmx))
+        XCTAssertTrue(RelaySession.validName(generated, for: .tmux))
     }
 
     func testGoldenInventoryParse() throws {

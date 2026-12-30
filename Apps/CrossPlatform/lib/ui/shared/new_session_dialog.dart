@@ -28,13 +28,40 @@ class _NewSessionDialog extends StatefulWidget {
 class _NewSessionDialogState extends State<_NewSessionDialog> {
   final TextEditingController _nameCtrl = TextEditingController();
   late SessionKind _kind;
+  late String _suggestedName;
   bool _codex = false;
+
+  Set<String> _existingNames() {
+    final used = <String>{};
+    final inv = widget.controller.inventories[widget.host.id];
+    if (inv != null) {
+      for (final e in inv.entries) {
+        used.add(e.name);
+      }
+    }
+    for (final c in widget.controller.consoles) {
+      if (!c.isLocal && c.host.sameDestination(widget.host)) {
+        used.add(c.session.name);
+      }
+    }
+    return used;
+  }
+
+  void _regenerateName({bool overwrite = true}) {
+    final next = RemoteSession.randomName(excluding: _existingNames());
+    _suggestedName = next;
+    if (overwrite || _nameCtrl.text.trim().isEmpty) {
+      _nameCtrl.text = next;
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     final inv = widget.controller.inventories[widget.host.id];
     _kind = (inv?.zmx ?? true) ? SessionKind.zmx : SessionKind.tmux;
+    _suggestedName = RemoteSession.randomName(excluding: _existingNames());
+    _nameCtrl.text = _suggestedName;
   }
 
   @override
@@ -43,13 +70,36 @@ class _NewSessionDialogState extends State<_NewSessionDialog> {
     super.dispose();
   }
 
+  void _submit(bool canSubmit, String effectiveName) {
+    if (!canSubmit) return;
+    final c = widget.controller;
+    Navigator.of(context).pop();
+    if (_kind == SessionKind.plain) {
+      c.openDirectSsh(widget.host);
+    } else {
+      c.openSession(
+        widget.host,
+        RemoteSession(kind: _kind, name: effectiveName),
+        create: true,
+        codex: _codex,
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
     final chrome = c.theme.chrome;
-    final name = _nameCtrl.text.trim();
+    final rawName = _nameCtrl.text.trim();
+    final effectiveName = rawName.isEmpty ? _suggestedName : rawName;
     final isValid = _kind == SessionKind.plain ||
-        RemoteSession.validNameFor(name, _kind);
+        RemoteSession.validNameFor(effectiveName, _kind);
+    final isDuplicate = _kind != SessionKind.plain &&
+        (c.inventories[widget.host.id]?.entries.any(
+              (e) => e.kind == _kind && e.name == effectiveName,
+            ) ??
+            false);
+    final canSubmit = _kind == SessionKind.plain || (isValid && !isDuplicate);
 
     return AlertDialog(
       backgroundColor: chrome.card,
@@ -82,15 +132,24 @@ class _NewSessionDialogState extends State<_NewSessionDialog> {
               TextField(
                 controller: _nameCtrl,
                 autofocus: true,
+                textInputAction: TextInputAction.done,
                 onChanged: (_) => setState(() {}),
+                onSubmitted: (_) => _submit(canSubmit, effectiveName),
                 decoration: InputDecoration(
                   labelText: c.tr('Session Name'),
-                  hintText: _kind == SessionKind.zmx ? 'work.1' : 'work-1',
-                  errorText: (name.isNotEmpty && !isValid)
-                      ? (_kind == SessionKind.tmux && name.contains('.')
-                          ? 'tmux session names cannot contain "."'
-                          : 'Use letters, digits, "-", "_", or "." (no leading ".")')
-                      : null,
+                  hintText: _suggestedName,
+                  suffixIcon: IconButton(
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    tooltip: c.tr('Refresh'),
+                    onPressed: () => setState(() => _regenerateName(overwrite: true)),
+                  ),
+                  errorText: isDuplicate
+                      ? c.tr('A session with this name already exists. Open it from the list.')
+                      : (rawName.isNotEmpty && !isValid)
+                          ? (_kind == SessionKind.tmux && rawName.contains('.')
+                              ? 'tmux session names cannot contain "."'
+                              : 'Use letters, digits, "-", "_", or "." (no leading ".")')
+                          : null,
                 ),
               ),
               if (_kind == SessionKind.zmx) ...[
@@ -112,21 +171,7 @@ class _NewSessionDialogState extends State<_NewSessionDialog> {
           child: Text(c.tr('Cancel')),
         ),
         FilledButton(
-          onPressed: (_kind == SessionKind.plain || (name.isNotEmpty && isValid))
-              ? () {
-                  Navigator.of(context).pop();
-                  if (_kind == SessionKind.plain) {
-                    c.openDirectSsh(widget.host);
-                  } else {
-                    c.openSession(
-                      widget.host,
-                      RemoteSession(kind: _kind, name: name),
-                      create: true,
-                      codex: _codex,
-                    );
-                  }
-                }
-              : null,
+          onPressed: canSubmit ? () => _submit(canSubmit, effectiveName) : null,
           child: Text(c.tr('Open')),
         ),
       ],
